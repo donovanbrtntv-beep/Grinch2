@@ -34,6 +34,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -49,6 +51,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -91,16 +95,65 @@ fun CinemaPlayerScreen(
     target: PlaybackTarget,
     viewModel: MainViewModel,
     overlayToggleSignal: Int,
+    playPauseSignal: Int = 0,
     onClose: () -> Unit
 ) {
     var activeSource by remember(target.id, target.season, target.episode) { mutableStateOf(PlayerSource.HEIWA) }
     var antiPopupEnabled by remember { mutableStateOf(true) }
     var overlayVisible by remember { mutableStateOf(true) }
     var interactionTick by remember { mutableIntStateOf(0) }
+    var isVideoPaused by remember(target.id, target.season, target.episode, activeSource) { mutableStateOf(true) }
+    var flashPlayPauseTick by remember { mutableIntStateOf(0) }
+    var flashVisible by remember { mutableStateOf(false) }
     val availability = remember(target.id, target.season, target.episode) { mutableStateMapOf<PlayerSource, Boolean>() }
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var lastLoadedUrl by remember(target.id, target.season, target.episode) { mutableStateOf("") }
+    val playBtnFocusRequester = remember { FocusRequester() }
+
+    fun toggleWebVideoPlayPause(wv: WebView?) {
+        val targetWv = wv ?: return
+        targetWv.evaluateJavascript(
+            """(function(){
+              try{
+                var v=document.querySelector('video');
+                if(v){
+                  if(v.paused){
+                    v.play().catch(function(){});
+                    return 'playing';
+                  }else{
+                    v.pause();
+                    return 'paused';
+                  }
+                }
+                var sels='button[aria-label*="Play" i],button[aria-label*="Lire" i],button[title*="Play" i],.vds-play-button,.plyr__control--overlaid,.jw-icon-display,.jw-icon-playback,.play-btn,#play-btn,.vjs-big-play-button,[data-plyr="play"],.play-button';
+                var btn=document.querySelector(sels);
+                if(btn){btn.click();return 'playing';}
+                var f=document.querySelector('iframe');
+                if(f){
+                  try{
+                    var fv=f.contentDocument&&f.contentDocument.querySelector('video');
+                    if(fv){
+                      if(fv.paused){fv.play().catch(function(){});return 'playing';}
+                      else{fv.pause();return 'paused';}
+                    }
+                    var fb=f.contentDocument&&f.contentDocument.querySelector(sels);
+                    if(fb){fb.click();return 'playing';}
+                  }catch(e){}
+                }
+                return 'clicked';
+              }catch(e){return 'err';}
+            })();"""
+        ) { res ->
+            val clean = res?.trim('"').orEmpty()
+            if (clean == "paused") {
+                isVideoPaused = true
+            } else if (clean == "playing" || clean == "clicked") {
+                isVideoPaused = false
+            }
+            flashPlayPauseTick++
+        }
+    }
 
     // Check source availability in background
     LaunchedEffect(target.id, target.season, target.episode) {
@@ -139,11 +192,35 @@ fun CinemaPlayerScreen(
         }
     }
 
-    // Unconditional auto-hide after 4s on ALL Android devices (Mobile, Tablet, TV, Fire Stick)
+    // Respond to TV remote OK / Space / Media Play-Pause when watching
+    LaunchedEffect(playPauseSignal) {
+        if (playPauseSignal > 0) {
+            toggleWebVideoPlayPause(webViewRef)
+        }
+    }
+
+    // Brief centered Play/Pause visual feedback when pressing OK
+    LaunchedEffect(flashPlayPauseTick) {
+        if (flashPlayPauseTick > 0) {
+            flashVisible = true
+            delay(900L)
+            flashVisible = false
+        }
+    }
+
+    // Auto-focus the green-highlighted Play button whenever the player opens or switches source
+    LaunchedEffect(overlayVisible, activeSource) {
+        if (overlayVisible) {
+            delay(120L)
+            runCatching { playBtnFocusRequester.requestFocus() }
+        }
+    }
+
+    // Unconditional auto-hide after 5s on ALL Android devices (gives time to pick player or press OK on Play)
     LaunchedEffect(overlayVisible, interactionTick) {
         viewModel.isCinemaOverlayVisible = overlayVisible
         if (overlayVisible) {
-            delay(4000L)
+            delay(5000L)
             overlayVisible = false
             webViewRef?.requestFocus()
         }
@@ -284,6 +361,12 @@ fun CinemaPlayerScreen(
                                       window.alert=function(){};
                                       window.confirm=function(){return true;};
                                     }
+                                    if(!document.getElementById('__grinchFocusStyle')){
+                                      var st=document.createElement('style');
+                                      st.id='__grinchFocusStyle';
+                                      st.textContent='button:focus,a:focus,.vds-play-button:focus,.plyr__control--overlaid:focus,.vjs-big-play-button:focus,.play-btn:focus,#play-btn:focus{outline:3px solid #52d11b !important;box-shadow:0 0 18px rgba(82,209,27,0.9) !important;border-radius:8px;}';
+                                      (document.head||document.documentElement).appendChild(st);
+                                    }
                                     if(!window.__grinchRemoteBound){
                                       window.__grinchRemoteBound=true;
                                       document.addEventListener('keydown',function(e){
@@ -295,7 +378,7 @@ fun CinemaPlayerScreen(
                                             e.preventDefault();
                                             return;
                                           }
-                                          var btn=document.querySelector('button[aria-label*="Play" i],button[aria-label*="Lire" i],.vds-play-button,.plyr__control--overlaid,.jw-icon-display,.play-btn,#play-btn');
+                                          var btn=document.querySelector('button[aria-label*="Play" i],button[aria-label*="Lire" i],.vds-play-button,.plyr__control--overlaid,.jw-icon-display,.play-btn,#play-btn,.vjs-big-play-button');
                                           if(btn){btn.click();e.preventDefault();}
                                         }
                                       },true);
@@ -314,6 +397,30 @@ fun CinemaPlayerScreen(
             },
             modifier = Modifier.fillMaxSize()
         )
+
+        // Subtle centered Play/Pause visual feedback when pressing OK on remote
+        AnimatedVisibility(
+            visible = flashVisible,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.Center)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(72.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .border(2.dp, GrinchColors.AccentBright, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (isVideoPaused) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = if (isVideoPaused) "Pause" else "Lecture",
+                    tint = GrinchColors.AccentBright,
+                    modifier = Modifier.size(38.dp)
+                )
+            }
+        }
 
         // When overlay is hidden, keep a slim transparent wake zone at the top so touch/air-mouse users can always bring it back
         if (!overlayVisible) {
@@ -370,6 +477,46 @@ fun CinemaPlayerScreen(
                 ) {
                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Retour", tint = Color.White, modifier = Modifier.size(17.dp))
                     Text("Retour", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                }
+
+                // Play / Pause button — GREEN focus highlight + auto-focused on open so pressing OK immediately starts the film!
+                var playBtnFocused by remember { mutableStateOf(false) }
+                Row(
+                    modifier = Modifier
+                        .focusRequester(playBtnFocusRequester)
+                        .tvFocusable(
+                            shape = RoundedCornerShape(9.dp),
+                            focusedBorderColor = Color(0xFFA3FF5E),
+                            focusedBorderWidth = 3.dp,
+                            unfocusedBorderColor = Color(0xFF52D11B).copy(alpha = 0.65f),
+                            onFocusChange = { playBtnFocused = it },
+                            onClick = {
+                                toggleWebVideoPlayPause(webViewRef)
+                                viewModel.isCinemaOverlayVisible = false
+                                overlayVisible = false
+                                webViewRef?.requestFocus()
+                            }
+                        )
+                        .background(
+                            if (playBtnFocused) Color(0xFF52D11B) else Color(0xD91A2B16),
+                            RoundedCornerShape(9.dp)
+                        )
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isVideoPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                        contentDescription = if (isVideoPaused) "Lire" else "Pause",
+                        tint = if (playBtnFocused) GrinchColors.OnAccent else Color(0xFF8CFF3B),
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = if (isVideoPaused) "Lire" else "Pause",
+                        color = if (playBtnFocused) GrinchColors.OnAccent else Color.White,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 12.sp
+                    )
                 }
 
                 // Anti-popup toggle

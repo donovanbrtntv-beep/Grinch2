@@ -460,6 +460,7 @@ fun SearchModal(
                                     SearchChannelCard(
                                         channel = ch,
                                         logoUrl = viewModel.getChannelLogo(ch),
+                                        fallbackLogoUrl = viewModel.getChannelFallbackLogo(ch),
                                         onClick = {
                                             viewModel.closeSearch()
                                             viewModel.selectChannel(ch, openFullscreen = true)
@@ -534,6 +535,7 @@ fun SearchModal(
 private fun SearchChannelCard(
     channel: IptvChannel,
     logoUrl: String,
+    fallbackLogoUrl: String = "",
     onClick: () -> Unit
 ) {
     Row(
@@ -549,7 +551,12 @@ private fun SearchChannelCard(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        ChannelLogoBox(name = channel.name, logoUrl = logoUrl, size = 40.dp)
+        ChannelLogoBox(
+            name = channel.name,
+            logoUrl = logoUrl,
+            fallbackLogoUrl = fallbackLogoUrl,
+            size = 40.dp
+        )
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = "${channel.channelNumber?.let { "$it. " } ?: ""}${channel.name}",
@@ -596,6 +603,7 @@ fun MediaDetailModal(
     var selectedSeason by remember(type, id) { mutableIntStateOf(1) }
     var episodes by remember(type, id, selectedSeason) { mutableStateOf<List<TmdbEpisode>>(emptyList()) }
     var episodesLoading by remember(type, id, selectedSeason) { mutableStateOf(false) }
+    val playBtnFocus = remember { FocusRequester() }
 
     val inWatchlist = watchlist.any { it.type == type && it.id == id }
 
@@ -640,6 +648,13 @@ fun MediaDetailModal(
             episodesLoading = true
             episodes = viewModel.fetchEpisodes(id, selectedSeason)
             episodesLoading = false
+        }
+    }
+
+    LaunchedEffect(details?.id) {
+        if (details != null) {
+            kotlinx.coroutines.delay(150L)
+            runCatching { playBtnFocus.requestFocus() }
         }
     }
 
@@ -928,25 +943,37 @@ fun MediaDetailModal(
                                         .horizontalScroll(rememberScrollState()),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    // Play button
+                                    // Play button (GREEN focus highlight + auto-focused when details open)
+                                    var playBtnFocused by remember { mutableStateOf(false) }
                                     Row(
                                         modifier = Modifier
-                                            .tvFocusable(shape = RoundedCornerShape(9.dp), onClick = {
-                                                viewModel.playMedia(
-                                                    PlaybackTarget(
-                                                        id = d.id,
-                                                        type = type,
-                                                        title = d.displayTitle,
-                                                        posterPath = d.poster_path,
-                                                        backdropPath = d.backdrop_path,
-                                                        releaseYear = d.releaseYear,
-                                                        season = selectedSeason,
-                                                        episode = 1,
-                                                        isAnime = d.isAnime
+                                            .focusRequester(playBtnFocus)
+                                            .tvFocusable(
+                                                shape = RoundedCornerShape(9.dp),
+                                                focusedBorderColor = Color(0xFFA3FF5E),
+                                                focusedBorderWidth = 3.dp,
+                                                unfocusedBorderColor = Color(0xFF52D11B).copy(alpha = 0.65f),
+                                                onFocusChange = { playBtnFocused = it },
+                                                onClick = {
+                                                    viewModel.playMedia(
+                                                        PlaybackTarget(
+                                                            id = d.id,
+                                                            type = type,
+                                                            title = d.displayTitle,
+                                                            posterPath = d.poster_path,
+                                                            backdropPath = d.backdrop_path,
+                                                            releaseYear = d.releaseYear,
+                                                            season = selectedSeason,
+                                                            episode = 1,
+                                                            isAnime = d.isAnime
+                                                        )
                                                     )
-                                                )
-                                            })
-                                            .background(GrinchColors.Accent, RoundedCornerShape(9.dp))
+                                                }
+                                            )
+                                            .background(
+                                                if (playBtnFocused) Color(0xFF52D11B) else GrinchColors.Accent,
+                                                RoundedCornerShape(9.dp)
+                                            )
                                             .padding(horizontal = 18.dp, vertical = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)

@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -43,6 +44,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -74,15 +77,22 @@ fun LiveTvScreen(
     val activeChannel by viewModel.activeChannel.collectAsState()
     val favorites by viewModel.tvFavorites.collectAsState()
     val epgGuide by viewModel.epgGuide.collectAsState()
+    val delayRev by viewModel.delayRevision.collectAsState()
+    val healthRev by viewModel.healthRevision.collectAsState()
+    val lastWatchedId by viewModel.lastWatchedChannelId.collectAsState()
+    val restoreFocusId by viewModel.restoreChannelFocusId.collectAsState()
 
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf("Toutes") }
     var tonightMode by remember { mutableStateOf(false) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val gridState = rememberLazyGridState()
+    val restoreFocusRequester = remember { FocusRequester() }
+    var pendingFocusTargetId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         while (true) {
-            delay(30_000L)
+            delay(5_000L)
             nowMs = System.currentTimeMillis()
         }
     }
@@ -112,6 +122,31 @@ fun LiveTvScreen(
                 ch.channelNumber?.toString() == q
             catOk && searchOk
         }
+    }
+
+    // When returning from LiveTvPlayerScreen, scroll & restore D-pad focus right onto the channel card watched
+    LaunchedEffect(restoreFocusId, channels.size) {
+        val targetId = restoreFocusId ?: return@LaunchedEffect
+        if (channels.isEmpty()) return@LaunchedEffect
+        pendingFocusTargetId = targetId
+        val idxInFiltered = filtered.indexOfFirst { it.id == targetId }
+        if (idxInFiltered == -1 && (selectedCategory != "Toutes" || searchQuery.isNotEmpty())) {
+            selectedCategory = "Toutes"
+            searchQuery = ""
+        }
+    }
+
+    LaunchedEffect(pendingFocusTargetId, filtered.size) {
+        val targetId = pendingFocusTargetId ?: return@LaunchedEffect
+        val targetIndex = filtered.indexOfFirst { it.id == targetId }
+        if (targetIndex < 0) return@LaunchedEffect
+        runCatching { gridState.scrollToItem(targetIndex) }
+        delay(120L)
+        runCatching { restoreFocusRequester.requestFocus() }
+        delay(80L)
+        runCatching { restoreFocusRequester.requestFocus() }
+        pendingFocusTargetId = null
+        viewModel.consumeRestoreChannelFocus()
     }
 
     val tonightTargetMs = remember(nowMs) {
@@ -248,6 +283,7 @@ fun LiveTvScreen(
             }
         } else {
             LazyVerticalGrid(
+                state = gridState,
                 columns = GridCells.Adaptive(if (isWide) 270.dp else 230.dp),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -255,12 +291,23 @@ fun LiveTvScreen(
                 modifier = Modifier.fillMaxSize()
             ) {
                 items(filtered, key = { it.id }) { ch ->
+                    val primaryUrl = remember(ch.id, healthRev) {
+                        viewModel.getSortedStreams(ch).firstOrNull()?.url ?: ch.url
+                    }
+                    val streamDelay = remember(primaryUrl, delayRev) {
+                        viewModel.getStreamDelayMs(primaryUrl)
+                    }
+                    val isLastWatched = ch.id == lastWatchedId
+                    val isRestoreTarget = ch.id == pendingFocusTargetId
                     ChannelCard(
                         channel = ch,
                         logoUrl = viewModel.getChannelLogo(ch),
+                        fallbackLogoUrl = viewModel.getChannelFallbackLogo(ch),
                         isFavorite = favorites.contains(ch.id),
+                        isLastWatched = isLastWatched,
+                        modifier = if (isRestoreTarget) Modifier.focusRequester(restoreFocusRequester) else Modifier,
                         tonightMode = tonightMode,
-                        nowNext = viewModel.getNowNext(ch, nowMs),
+                        nowNext = viewModel.getNowNext(ch, nowMs - streamDelay),
                         evening = if (tonightMode) viewModel.getEveningPrograms(ch, tonightTargetMs) else null,
                         onOpen = { viewModel.selectChannel(ch, openFullscreen = true) },
                         onToggleFav = { viewModel.toggleTvFavorite(ch.id) }
@@ -275,7 +322,10 @@ fun LiveTvScreen(
 private fun ChannelCard(
     channel: IptvChannel,
     logoUrl: String,
+    fallbackLogoUrl: String,
     isFavorite: Boolean,
+    isLastWatched: Boolean = false,
+    modifier: Modifier = Modifier,
     tonightMode: Boolean,
     nowNext: fr.grinchtv.app.data.EpgNowNext,
     evening: fr.grinchtv.app.data.EpgEveningPrograms?,
@@ -283,12 +333,12 @@ private fun ChannelCard(
     onToggleFav: () -> Unit
 ) {
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .tvFocusable(
                 shape = RoundedCornerShape(11.dp),
                 focusedScale = 1.03f,
-                unfocusedBorderColor = GrinchColors.Border,
+                unfocusedBorderColor = if (isLastWatched) GrinchColors.Accent.copy(alpha = 0.65f) else GrinchColors.Border,
                 onClick = onOpen
             )
             .background(GrinchColors.Surface, RoundedCornerShape(11.dp))
@@ -300,7 +350,12 @@ private fun ChannelCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(11.dp)
         ) {
-            ChannelLogoBox(name = channel.name, logoUrl = logoUrl, size = 46.dp)
+            ChannelLogoBox(
+                name = channel.name,
+                logoUrl = logoUrl,
+                fallbackLogoUrl = fallbackLogoUrl,
+                size = 46.dp
+            )
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     channel.channelNumber?.let {

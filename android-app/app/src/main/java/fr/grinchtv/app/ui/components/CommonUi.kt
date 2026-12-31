@@ -39,6 +39,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,6 +50,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -53,6 +58,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import fr.grinchtv.app.R
 import fr.grinchtv.app.data.AppTab
 import fr.grinchtv.app.data.SessionState
@@ -503,23 +509,53 @@ fun FilterChipItem(
 fun ChannelLogoBox(
     name: String,
     logoUrl: String,
+    fallbackLogoUrl: String = "",
     size: Dp = 50.dp,
     modifier: Modifier = Modifier
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val candidates = remember(logoUrl, fallbackLogoUrl) {
+        buildList {
+            for (raw in listOf(logoUrl, fallbackLogoUrl)) {
+                val clean = raw.trim()
+                if (clean.startsWith("http", ignoreCase = true) &&
+                    !clean.substringBefore('?').endsWith(".svg", ignoreCase = true) &&
+                    !contains(clean)
+                ) {
+                    add(clean)
+                }
+            }
+        }
+    }
+    var stage by remember(candidates) { androidx.compose.runtime.mutableIntStateOf(0) }
+    val activeUrl = candidates.getOrNull(stage)
+    val hasLogo = activeUrl != null
+
     Box(
         modifier = modifier
             .size(size)
             .clip(RoundedCornerShape(8.dp))
-            .background(Color.White.copy(alpha = 0.08f))
+            .background(if (hasLogo) Color(0xFFF0F2EE) else Color(0xFF182018))
             .border(1.dp, GrinchColors.BorderLight, RoundedCornerShape(8.dp))
             .padding(4.dp),
         contentAlignment = Alignment.Center
     ) {
-        if (logoUrl.isNotBlank()) {
+        if (activeUrl != null) {
+            val req = remember(activeUrl) {
+                coil.request.ImageRequest.Builder(context)
+                    .data(activeUrl)
+                    .crossfade(false)
+                    .setHeader(
+                        "User-Agent",
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                    )
+                    .build()
+            }
             AsyncImage(
-                model = logoUrl,
+                model = req,
                 contentDescription = name,
                 contentScale = ContentScale.Fit,
+                onError = { stage += 1 },
                 modifier = Modifier.fillMaxSize()
             )
         } else {

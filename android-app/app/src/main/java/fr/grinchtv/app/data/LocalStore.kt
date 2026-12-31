@@ -13,6 +13,8 @@ class LocalStore(context: Context) {
 
     private val healthLock = Any()
     private var healthCache: MutableMap<String, StreamHealthEntry>? = null
+    private val delayLock = Any()
+    private var delayCache: MutableMap<String, Long>? = null
 
     fun loadWatchlist(): List<WatchlistItem> = readJson("watchlist", emptyList())
     fun saveWatchlist(items: List<WatchlistItem>) = writeJson("watchlist", items.take(200))
@@ -194,6 +196,45 @@ class LocalStore(context: Context) {
             }
             if (changed) persistHealthMap(map)
         }
+    }
+
+    private fun getDelayMap(): MutableMap<String, Long> {
+        delayCache?.let { return it }
+        val loaded = readJson<Map<String, Long>>("stream_delays", emptyMap()).toMutableMap()
+        delayCache = loaded
+        return loaded
+    }
+
+    fun recordAutoStreamDelayMs(url: String?, measuredMs: Long): Long {
+        val clamped = measuredMs.coerceIn(0L, 180_000L)
+        if (url.isNullOrBlank()) return clamped
+        val key = url.trim().trimEnd('/')
+        synchronized(delayLock) {
+            val map = getDelayMap()
+            val prev = map[key]
+            val smoothed = if (prev != null && prev > 0L) {
+                ((prev * 0.65) + (clamped * 0.35)).toLong().coerceIn(0L, 180_000L)
+            } else {
+                clamped
+            }
+            if (map.size > 400 && !map.containsKey(key)) {
+                val firstKey = map.keys.firstOrNull()
+                if (firstKey != null) map.remove(firstKey)
+            }
+            map[key] = smoothed
+            writeJson("stream_delays", map.toMap())
+            return smoothed
+        }
+    }
+
+    fun getStreamDelayMs(url: String?): Long {
+        if (url.isNullOrBlank()) return estimateDelayMs(url)
+        val key = url.trim().trimEnd('/')
+        synchronized(delayLock) {
+            val measured = getDelayMap()[key]
+            if (measured != null && measured >= 0L) return measured
+        }
+        return estimateDelayMs(url)
     }
 
     fun estimateDelayMs(url: String?): Long {

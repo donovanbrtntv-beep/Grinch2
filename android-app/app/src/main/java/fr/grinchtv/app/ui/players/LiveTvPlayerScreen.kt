@@ -3,14 +3,14 @@ package fr.grinchtv.app.ui.players
 import android.net.Uri
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -56,8 +57,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,6 +72,9 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -91,6 +98,16 @@ import kotlinx.coroutines.delay
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
+private data class VideoQualityOption(
+    val key: String,
+    val label: String,
+    val subLabel: String,
+    val height: Int,
+    val bitrate: Int,
+    val group: androidx.media3.common.TrackGroup,
+    val trackIndex: Int
+)
+
 @OptIn(UnstableApi::class)
 @Composable
 fun LiveTvPlayerScreen(
@@ -105,6 +122,7 @@ fun LiveTvPlayerScreen(
     val favorites by viewModel.tvFavorites.collectAsState()
     val epgGuide by viewModel.epgGuide.collectAsState()
     val healthRev by viewModel.healthRevision.collectAsState()
+    val delayRev by viewModel.delayRevision.collectAsState()
 
     val channel = activeChannel ?: channels.firstOrNull()
     if (channel == null) {
@@ -119,59 +137,132 @@ fun LiveTvPlayerScreen(
         return
     }
 
-    val sortedStreams = remember(channel.id, healthRev) { viewModel.getSortedStreams(channel) }
+    // Snapshot stream list per channel session so health demotions NEVER reorder and skip the next stream during failover!
+    val sortedStreams = remember(channel.id) { viewModel.getSortedStreams(channel) }
     var streamIndex by remember(channel.id) { mutableIntStateOf(0) }
     var useProxyFallback by remember(channel.id, streamIndex) { mutableStateOf(false) }
-    var isBuffering by remember(channel.id) { mutableStateOf(true) }
+    var isBuffering by remember(channel.id, streamIndex) { mutableStateOf(true) }
     var isPlaying by remember { mutableStateOf(true) }
     var streamError by remember(channel.id, streamIndex) { mutableStateOf<String?>(null) }
+    var failoverMessage by remember(channel.id) { mutableStateOf<String?>(null) }
+    var retryToken by remember(channel.id, streamIndex, useProxyFallback) { mutableIntStateOf(0) }
 
     var overlayVisible by remember { mutableStateOf(true) }
     var interactionTick by remember { mutableIntStateOf(0) }
     var channelsDrawerOpen by remember { mutableStateOf(false) }
     var fluxDrawerOpen by remember { mutableStateOf(false) }
+    var qualityDrawerOpen by remember { mutableStateOf(false) }
     var drawerQuery by remember { mutableStateOf("") }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
+    val hudPlayFocus = remember { FocusRequester() }
+    val fluxDrawerCloseFocus = remember { FocusRequester() }
+    val qualityDrawerCloseFocus = remember { FocusRequester() }
+    val channelsDrawerCloseFocus = remember { FocusRequester() }
+
     val activeStream = sortedStreams.getOrNull(streamIndex) ?: channel.allStreams.first()
+    var liveMeasuredDelayMs by remember(activeStream.url) { mutableStateOf<Long?>(null) }
+    var qualityOptions by remember(channel.id, streamIndex, useProxyFallback) { mutableStateOf<List<VideoQualityOption>>(emptyList()) }
+    var selectedQualityKey by remember(channel.id, streamIndex, useProxyFallback) { mutableStateOf("auto") }
+
+    val activeDelayMs = remember(activeStream.url, liveMeasuredDelayMs, delayRev) {
+        liveMeasuredDelayMs ?: viewModel.getStreamDelayMs(activeStream.url)
+    }
+    val effectiveNowMs = nowMs - activeDelayMs
+
     val channelIdx = remember(channel.id, channels) { channels.indexOfFirst { it.id == channel.id }.coerceAtLeast(0) }
     val isFav = favorites.contains(channel.id)
-    val nowNext = remember(channel.id, epgGuide, nowMs) { viewModel.getNowNext(channel, nowMs) }
+    val nowNext = remember(channel.id, epgGuide, effectiveNowMs) { viewModel.getNowNext(channel, effectiveNowMs) }
     val logoUrl = remember(channel.id, epgGuide) { viewModel.getChannelLogo(channel) }
+    val fallbackLogoUrl = remember(channel.id, epgGuide) { viewModel.getChannelFallbackLogo(channel) }
 
-    // Update live clock every 20s for EPG progress bar
+    fun advanceToNextStream(reason: String, kind: StreamFailureKind) {
+        viewModel.recordStreamFailure(activeStream.url, kind)
+        val canTryProxy = !useProxyFallback &&
+            !activeStream.url.startsWith("http://127.0.0.1") &&
+            viewModel.localServerBaseUrl.isNotBlank() &&
+            kind == StreamFailureKind.HTTP_HARD
+        if (canTryProxy) {
+            failoverMessage = "Connexion directe impossible · essai via relais…"
+            useProxyFallback = true
+            return
+        }
+        if (streamIndex + 1 < sortedStreams.size) {
+            val nextIdx = streamIndex + 1
+            failoverMessage = "$reason · passage au flux ${nextIdx + 1}/${sortedStreams.size}…"
+            streamError = null
+            isBuffering = true
+            useProxyFallback = false
+            streamIndex = nextIdx
+        } else {
+            failoverMessage = null
+            isBuffering = false
+            streamError = "Tous les flux de cette chaîne sont momentanément indisponibles."
+        }
+    }
+
+    // Back key closes open drawer before closing the Live TV player
+    BackHandler(enabled = channelsDrawerOpen || fluxDrawerOpen || qualityDrawerOpen) {
+        channelsDrawerOpen = false
+        fluxDrawerOpen = false
+        qualityDrawerOpen = false
+        interactionTick++
+    }
+
+    // Clear brief failover banner once playback stabilizes
+    LaunchedEffect(isBuffering, isPlaying, streamError) {
+        if (!isBuffering && isPlaying && streamError == null && failoverMessage != null) {
+            delay(1800L)
+            failoverMessage = null
+        }
+    }
+
+    // Real-time 1s clock tick for smooth live EPG progress bar synced with per-stream delay
     LaunchedEffect(Unit) {
         while (true) {
-            delay(20_000L)
+            delay(1_000L)
             nowMs = System.currentTimeMillis()
         }
     }
 
     // Respond to TV remote OK / Menu toggle signal from MainActivity
     LaunchedEffect(overlayToggleSignal) {
-        if (overlayToggleSignal > 0 && !channelsDrawerOpen && !fluxDrawerOpen) {
+        if (overlayToggleSignal > 0 && !channelsDrawerOpen && !fluxDrawerOpen && !qualityDrawerOpen) {
             overlayVisible = !overlayVisible
+            viewModel.isTvOverlayVisible = overlayVisible
             if (overlayVisible) interactionTick++
         }
     }
 
-    // Keep MainActivity informed so OK/Enter always wakes the overlay when hidden
-    LaunchedEffect(overlayVisible, channelsDrawerOpen, fluxDrawerOpen) {
-        viewModel.isTvOverlayVisible = overlayVisible || channelsDrawerOpen || fluxDrawerOpen
+    // Keep MainActivity informed synchronously so OK/Enter always clicks buttons when overlay/drawer is open
+    LaunchedEffect(overlayVisible, channelsDrawerOpen, fluxDrawerOpen, qualityDrawerOpen) {
+        viewModel.isTvOverlayVisible = overlayVisible || channelsDrawerOpen || fluxDrawerOpen || qualityDrawerOpen
     }
 
-    // Unconditional auto-hide after 3.8s on ALL devices (Mobile, Tablet, TV, Fire Stick)
-    LaunchedEffect(overlayVisible, interactionTick, channelsDrawerOpen, fluxDrawerOpen) {
-        if (overlayVisible && !channelsDrawerOpen && !fluxDrawerOpen) {
-            delay(3800L)
+    // Auto-focus an interactive control whenever the HUD overlay or any drawer opens (critical for TV remote!)
+    LaunchedEffect(overlayVisible, channelsDrawerOpen, fluxDrawerOpen, qualityDrawerOpen) {
+        delay(80L)
+        when {
+            fluxDrawerOpen -> runCatching { fluxDrawerCloseFocus.requestFocus() }
+            qualityDrawerOpen -> runCatching { qualityDrawerCloseFocus.requestFocus() }
+            channelsDrawerOpen -> runCatching { channelsDrawerCloseFocus.requestFocus() }
+            overlayVisible -> runCatching { hudPlayFocus.requestFocus() }
+        }
+    }
+
+    // Auto-hide after 5s on ALL devices (plenty of time to navigate & click HUD buttons on TV)
+    LaunchedEffect(overlayVisible, interactionTick, channelsDrawerOpen, fluxDrawerOpen, qualityDrawerOpen) {
+        if (overlayVisible && !channelsDrawerOpen && !fluxDrawerOpen && !qualityDrawerOpen) {
+            delay(5000L)
             overlayVisible = false
+            viewModel.isTvOverlayVisible = false
         }
     }
 
     val okHttpClient = remember {
         OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
@@ -185,6 +276,7 @@ fun LiveTvPlayerScreen(
     }
 
     fun bumpOverlay() {
+        viewModel.isTvOverlayVisible = true
         overlayVisible = true
         interactionTick++
     }
@@ -207,8 +299,52 @@ fun LiveTvPlayerScreen(
         exoPlayer.playWhenReady = true
     }
 
-    // Attach ExoPlayer state & automatic failover listener
-    DisposableEffect(channel.id, streamIndex, useProxyFallback) {
+    // Watchdog timeout: auto-advance to next flux if a stream hangs silently in BUFFERING / IDLE for 9s
+    LaunchedEffect(channel.id, streamIndex, useProxyFallback, retryToken) {
+        delay(9_000L)
+        if (streamError == null && (exoPlayer.playbackState != Player.STATE_READY || !exoPlayer.isPlaying)) {
+            if (exoPlayer.playWhenReady) {
+                advanceToNextStream("Flux ${streamIndex + 1} trop lent", StreamFailureKind.TIMEOUT)
+            }
+        }
+    }
+
+    // Measure real per-stream live delay from ExoPlayer (PDT / live offset) every 2s
+    LaunchedEffect(activeStream.url, channel.id, streamIndex, useProxyFallback) {
+        val tmpWindow = Timeline.Window()
+        while (true) {
+            delay(2_000L)
+            if (exoPlayer.playbackState == Player.STATE_READY && exoPlayer.isPlaying) {
+                var measured: Long? = null
+                val liveOffset = exoPlayer.currentLiveOffset
+                if (liveOffset != C.TIME_UNSET && liveOffset in 0L..180_000L) {
+                    measured = liveOffset
+                } else {
+                    val tl = exoPlayer.currentTimeline
+                    if (!tl.isEmpty && exoPlayer.currentMediaItemIndex in 0 until tl.windowCount) {
+                        tl.getWindow(exoPlayer.currentMediaItemIndex, tmpWindow)
+                        if (tmpWindow.isLive && tmpWindow.windowStartTimeMs != C.TIME_UNSET && tmpWindow.windowStartTimeMs > 1_000_000_000_000L) {
+                            val streamWallMs = tmpWindow.windowStartTimeMs + exoPlayer.currentPosition
+                            val diff = System.currentTimeMillis() - streamWallMs
+                            if (diff in 0L..180_000L) {
+                                measured = diff
+                            }
+                        }
+                    }
+                }
+                if (measured != null) {
+                    liveMeasuredDelayMs = viewModel.recordAutoStreamDelayMs(activeStream.url, measured)
+                }
+            }
+        }
+    }
+
+    // Attach ExoPlayer state, HLS track quality extraction, & automatic failover listener
+    DisposableEffect(channel.id, streamIndex, useProxyFallback, retryToken) {
+        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+            .buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+            .build()
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
                 when (state) {
@@ -218,9 +354,44 @@ fun LiveTvPlayerScreen(
                         streamError = null
                         viewModel.recordStreamHealthy(activeStream.url)
                     }
-                    Player.STATE_ENDED -> isBuffering = false
+                    Player.STATE_ENDED -> {
+                        isBuffering = false
+                        advanceToNextStream("Flux ${streamIndex + 1} interrompu", StreamFailureKind.HTTP_HARD)
+                    }
                     else -> {}
                 }
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                val parsed = mutableListOf<VideoQualityOption>()
+                for (gIdx in 0 until tracks.groups.size) {
+                    val tg = tracks.groups[gIdx]
+                    if (tg.type != C.TRACK_TYPE_VIDEO) continue
+                    for (tIdx in 0 until tg.length) {
+                        if (!tg.isTrackSupported(tIdx)) continue
+                        val fmt = tg.getTrackFormat(tIdx)
+                        val h = fmt.height
+                        if (h <= 0) continue
+                        val br = fmt.bitrate.coerceAtLeast(0)
+                        val label = "${h}p"
+                        val mbps = if (br > 0) String.format(java.util.Locale.US, "%.1f Mbps", br / 1_000_000.0) else "Adaptatif"
+                        parsed.add(
+                            VideoQualityOption(
+                                key = "$gIdx:$tIdx",
+                                label = label,
+                                subLabel = if (fmt.width > 0) "${fmt.width}×$h · $mbps" else mbps,
+                                height = h,
+                                bitrate = br,
+                                group = tg.mediaTrackGroup,
+                                trackIndex = tIdx
+                            )
+                        )
+                    }
+                }
+                val deduped = parsed
+                    .sortedWith(compareByDescending<VideoQualityOption> { it.height }.thenByDescending { it.bitrate })
+                    .distinctBy { it.label }
+                qualityOptions = deduped
             }
 
             override fun onIsPlayingChanged(playing: Boolean) {
@@ -229,16 +400,7 @@ fun LiveTvPlayerScreen(
 
             override fun onPlayerError(error: PlaybackException) {
                 isBuffering = false
-                if (!useProxyFallback && !activeStream.url.startsWith("http://127.0.0.1")) {
-                    useProxyFallback = true
-                } else {
-                    viewModel.recordStreamFailure(activeStream.url, StreamFailureKind.HTTP_HARD)
-                    if (streamIndex + 1 < sortedStreams.size) {
-                        streamIndex++
-                    } else {
-                        streamError = "Tous les flux de cette chaîne sont momentanément indisponibles."
-                    }
-                }
+                advanceToNextStream("Flux ${streamIndex + 1} hors ligne", StreamFailureKind.HTTP_HARD)
             }
         }
         exoPlayer.addListener(listener)
@@ -288,34 +450,53 @@ fun LiveTvPlayerScreen(
             modifier = Modifier.fillMaxSize()
         )
 
-        // Full-screen tap/click toggle layer (works reliably on Mobile, Tablet, TV air-mouse, and D-pad OK)
+        // Touch/mouse-only tap toggle layer (pointerInput does NOT steal D-pad focus on Android TV!)
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) {
-                    if (!channelsDrawerOpen && !fluxDrawerOpen) {
-                        overlayVisible = !overlayVisible
-                        if (overlayVisible) interactionTick++
+                .pointerInput(channelsDrawerOpen, fluxDrawerOpen, qualityDrawerOpen) {
+                    detectTapGestures {
+                        if (!channelsDrawerOpen && !fluxDrawerOpen && !qualityDrawerOpen) {
+                            overlayVisible = !overlayVisible
+                            viewModel.isTvOverlayVisible = overlayVisible
+                            if (overlayVisible) interactionTick++
+                        }
                     }
                 }
         )
 
-        // Buffering spinner (non-blocking, does NOT keep overlay open!)
-        if (isBuffering) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .background(Color.Black.copy(alpha = 0.55f), CircleShape)
-                    .padding(14.dp)
+        // Buffering spinner + live failover banner (non-blocking)
+        if (isBuffering || failoverMessage != null) {
+            Column(
+                modifier = Modifier.align(Alignment.Center),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                CircularProgressIndicator(
-                    color = GrinchColors.AccentBright,
-                    strokeWidth = 3.dp,
-                    modifier = Modifier.size(34.dp)
-                )
+                if (isBuffering) {
+                    Box(
+                        modifier = Modifier
+                            .background(Color.Black.copy(alpha = 0.58f), CircleShape)
+                            .padding(14.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            color = GrinchColors.AccentBright,
+                            strokeWidth = 3.dp,
+                            modifier = Modifier.size(34.dp)
+                        )
+                    }
+                }
+                failoverMessage?.let { msg ->
+                    Text(
+                        text = msg,
+                        color = GrinchColors.TextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .background(Color(0xD90E130E), RoundedCornerShape(9.dp))
+                            .border(1.dp, GrinchColors.Warning.copy(alpha = 0.65f), RoundedCornerShape(9.dp))
+                            .padding(horizontal = 14.dp, vertical = 7.dp)
+                    )
+                }
             }
         }
 
@@ -337,8 +518,9 @@ fun LiveTvPlayerScreen(
                         .tvFocusable(shape = RoundedCornerShape(8.dp), onClick = {
                             streamIndex = 0
                             useProxyFallback = false
+                            failoverMessage = null
                             streamError = null
-                            loadCurrentSource(activeStream.url)
+                            retryToken++
                         })
                         .background(GrinchColors.Accent, RoundedCornerShape(8.dp))
                         .padding(horizontal = 10.dp, vertical = 6.dp),
@@ -434,7 +616,12 @@ fun LiveTvPlayerScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        ChannelLogoBox(name = channel.name, logoUrl = logoUrl, size = 56.dp)
+                        ChannelLogoBox(
+                            name = channel.name,
+                            logoUrl = logoUrl,
+                            fallbackLogoUrl = fallbackLogoUrl,
+                            size = 56.dp
+                        )
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -456,7 +643,13 @@ fun LiveTvPlayerScreen(
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                     Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(GrinchColors.Danger))
-                                    Text("EN DIRECT", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 10.sp)
+                                    val delaySec = (activeDelayMs / 1000L).coerceAtLeast(0L)
+                                    Text(
+                                        text = if (delaySec > 0L) "EN DIRECT · -${delaySec}s" else "EN DIRECT",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 10.sp
+                                    )
                                 }
                             }
 
@@ -481,7 +674,7 @@ fun LiveTvPlayerScreen(
                                         fontSize = 11.sp
                                     )
                                     Text(
-                                        text = formatRemaining(currentProg.stop, nowMs),
+                                        text = formatRemaining(currentProg.stop, effectiveNowMs),
                                         color = GrinchColors.TextSecondary,
                                         fontSize = 11.sp
                                     )
@@ -517,6 +710,7 @@ fun LiveTvPlayerScreen(
                             )
                             Box(
                                 modifier = Modifier
+                                    .focusRequester(hudPlayFocus)
                                     .tvFocusable(shape = RoundedCornerShape(9.dp), onClick = {
                                         if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
                                         bumpOverlay()
@@ -546,11 +740,27 @@ fun LiveTvPlayerScreen(
                                 color = GrinchColors.TextSecondary,
                                 fontSize = 12.sp
                             )
+                            if (qualityOptions.isNotEmpty()) {
+                                val curLabel = if (selectedQualityKey == "auto") "Auto" else {
+                                    qualityOptions.firstOrNull { it.key == selectedQualityKey }?.label ?: "Auto"
+                                }
+                                HudButton(
+                                    icon = Icons.Rounded.Tune,
+                                    label = "Qualité · $curLabel",
+                                    onClick = {
+                                        qualityDrawerOpen = true
+                                        fluxDrawerOpen = false
+                                        channelsDrawerOpen = false
+                                        bumpOverlay()
+                                    }
+                                )
+                            }
                             HudButton(
                                 icon = Icons.Rounded.Layers,
                                 label = "Flux ${streamIndex + 1}/${sortedStreams.size}",
                                 onClick = {
                                     fluxDrawerOpen = true
+                                    qualityDrawerOpen = false
                                     channelsDrawerOpen = false
                                     bumpOverlay()
                                 }
@@ -567,7 +777,7 @@ fun LiveTvPlayerScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = 0.5f))
-                    .clickable { fluxDrawerOpen = false }
+                    .pointerInput(Unit) { detectTapGestures { fluxDrawerOpen = false } }
             ) {
                 Column(
                     modifier = Modifier
@@ -576,7 +786,7 @@ fun LiveTvPlayerScreen(
                         .width(300.dp)
                         .background(GrinchColors.Surface)
                         .border(1.dp, GrinchColors.BorderLight)
-                        .clickable(enabled = false) {}
+                        .pointerInput(Unit) { detectTapGestures { } }
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -586,7 +796,12 @@ fun LiveTvPlayerScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("Flux (${sortedStreams.size})", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                        Box(modifier = Modifier.tvFocusable(shape = CircleShape, onClick = { fluxDrawerOpen = false }).padding(4.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .focusRequester(fluxDrawerCloseFocus)
+                                .tvFocusable(shape = CircleShape, onClick = { fluxDrawerOpen = false })
+                                .padding(4.dp)
+                        ) {
                             Icon(Icons.Rounded.Close, contentDescription = "Fermer", tint = Color.White)
                         }
                     }
@@ -630,6 +845,104 @@ fun LiveTvPlayerScreen(
             }
         }
 
+        // Right-side HLS Quality Selector Drawer (for adaptive iptv-org & multi-bitrate streams)
+        if (qualityDrawerOpen) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.5f))
+                    .pointerInput(Unit) { detectTapGestures { qualityDrawerOpen = false } }
+            ) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .fillMaxHeight()
+                        .width(290.dp)
+                        .background(GrinchColors.Surface)
+                        .border(1.dp, GrinchColors.BorderLight)
+                        .pointerInput(Unit) { detectTapGestures { } }
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Qualité vidéo", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Box(
+                            modifier = Modifier
+                                .focusRequester(qualityDrawerCloseFocus)
+                                .tvFocusable(shape = CircleShape, onClick = { qualityDrawerOpen = false })
+                                .padding(4.dp)
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Fermer", tint = Color.White)
+                        }
+                    }
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        item {
+                            val active = selectedQualityKey == "auto"
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .tvFocusable(
+                                        shape = RoundedCornerShape(9.dp),
+                                        unfocusedBorderColor = if (active) GrinchColors.AccentBright else GrinchColors.Border,
+                                        onClick = {
+                                            selectedQualityKey = "auto"
+                                            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                                                .buildUpon()
+                                                .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                                                .build()
+                                            qualityDrawerOpen = false
+                                            bumpOverlay()
+                                        }
+                                    )
+                                    .background(if (active) GrinchColors.AccentSoft else GrinchColors.SurfaceElevated, RoundedCornerShape(9.dp))
+                                    .padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Auto (Recommandé)", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                    Text("Adapte la qualité selon le débit", color = GrinchColors.TextMuted, fontSize = 10.sp)
+                                }
+                            }
+                        }
+                        items(qualityOptions, key = { it.key }) { opt ->
+                            val active = selectedQualityKey == opt.key
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .tvFocusable(
+                                        shape = RoundedCornerShape(9.dp),
+                                        unfocusedBorderColor = if (active) GrinchColors.AccentBright else GrinchColors.Border,
+                                        onClick = {
+                                            selectedQualityKey = opt.key
+                                            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                                                .buildUpon()
+                                                .setOverrideForType(TrackSelectionOverride(opt.group, opt.trackIndex))
+                                                .build()
+                                            qualityDrawerOpen = false
+                                            bumpOverlay()
+                                        }
+                                    )
+                                    .background(if (active) GrinchColors.AccentSoft else GrinchColors.SurfaceElevated, RoundedCornerShape(9.dp))
+                                    .padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(opt.label, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                    Text(opt.subLabel, color = GrinchColors.TextMuted, fontSize = 10.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Left-side Channels Drawer
         if (channelsDrawerOpen) {
             val filtered = remember(channels, drawerQuery, favorites) {
@@ -642,7 +955,7 @@ fun LiveTvPlayerScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = 0.5f))
-                    .clickable { channelsDrawerOpen = false }
+                    .pointerInput(Unit) { detectTapGestures { channelsDrawerOpen = false } }
             ) {
                 Column(
                     modifier = Modifier
@@ -651,7 +964,7 @@ fun LiveTvPlayerScreen(
                         .width(320.dp)
                         .background(GrinchColors.Surface)
                         .border(1.dp, GrinchColors.BorderLight)
-                        .clickable(enabled = false) {}
+                        .pointerInput(Unit) { detectTapGestures { } }
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -661,7 +974,12 @@ fun LiveTvPlayerScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("Chaînes (${filtered.size})", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                        Box(modifier = Modifier.tvFocusable(shape = CircleShape, onClick = { channelsDrawerOpen = false }).padding(4.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .focusRequester(channelsDrawerCloseFocus)
+                                .tvFocusable(shape = CircleShape, onClick = { channelsDrawerOpen = false })
+                                .padding(4.dp)
+                        ) {
                             Icon(Icons.Rounded.Close, contentDescription = "Fermer", tint = Color.White)
                         }
                     }
@@ -693,7 +1011,12 @@ fun LiveTvPlayerScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                ChannelLogoBox(name = ch.name, logoUrl = viewModel.getChannelLogo(ch), size = 38.dp)
+                                ChannelLogoBox(
+                                    name = ch.name,
+                                    logoUrl = viewModel.getChannelLogo(ch),
+                                    fallbackLogoUrl = viewModel.getChannelFallbackLogo(ch),
+                                    size = 38.dp
+                                )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = "${ch.channelNumber?.let { "$it. " } ?: ""}${ch.name}",

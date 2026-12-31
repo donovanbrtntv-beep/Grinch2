@@ -12,6 +12,7 @@ object BouyguesSorter {
         Triple("france4", 4.0, "France 4"),
         Triple("france5", 5.0, "France 5"),
         Triple("m6", 6.0, "M6"),
+        Triple("m64k", 6.0, "M6"),
         Triple("arte", 7.0, "Arte"),
         Triple("lcp", 8.0, "LCP"),
         Triple("lachaineparlementaire", 8.0, "LCP"),
@@ -91,15 +92,18 @@ object BouyguesSorter {
         Triple("mtv", 67.0, "MTV"),
         Triple("es1", 68.0, "ES1"),
         Triple("tlc", 69.0, "TLC"),
+        Triple("discoveryscience", 69.0, "TLC"),
         Triple("ab1", 70.0, "AB1"),
         Triple("crimedistrict", 71.0, "Crime District"),
         Triple("ocs", 75.0, "OCS"),
         Triple("cine+ocs", 75.0, "OCS"),
         Triple("cine+premier", 75.5, "Ciné+ Premier"),
         Triple("cine+frisson", 76.0, "Ciné+ Frisson"),
-        Triple("cine+famiz", 77.0, "Ciné+ Famiz"),
+        Triple("cine+famiz", 77.0, "Ciné+ Family"),
+        Triple("cine+family", 77.0, "Ciné+ Family"),
         Triple("cine+classic", 78.0, "Ciné+ Classic"),
-        Triple("cine+club", 79.0, "Ciné+ Club"),
+        Triple("cine+club", 79.0, "Ciné+ Festival"),
+        Triple("cine+festival", 79.0, "Ciné+ Festival"),
         Triple("cine+emotion", 80.0, "Ciné+ Emotion"),
         Triple("action", 81.0, "Action"),
         Triple("tcmcinema", 83.0, "TCM Cinéma"),
@@ -130,6 +134,7 @@ object BouyguesSorter {
         Triple("mangas", 145.0, "Mangas"),
         Triple("gongmax", 146.0, "Gong Max"),
         Triple("warnertvnext", 147.0, "Warner TV Next"),
+        Triple("toonami", 147.0, "Warner TV Next"),
         Triple("warnertv", 147.2, "Warner TV"),
         // Musique
         Triple("nrjhits", 150.0, "NRJ Hits"),
@@ -254,7 +259,9 @@ object BouyguesSorter {
                     )
                 }
             }
-            val bestLogo = firstOrdered.firstOrNull { it.logo.isNotBlank() }?.logo.orEmpty()
+            val bestLogo = firstOrdered.firstOrNull {
+                it.logo.isNotBlank() && !it.logo.substringBefore('?').endsWith(".svg", ignoreCase = true)
+            }?.logo ?: firstOrdered.firstOrNull { it.logo.isNotBlank() }?.logo.orEmpty()
             val bestTvgId = firstOrdered.firstOrNull { it.tvgId.isNotBlank() }?.tvgId.orEmpty()
             val bestGroup = firstOrdered.first().group
             out.add(

@@ -72,6 +72,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var localServer: LocalHttpServer
 
     private var overlayToggleSignal by mutableIntStateOf(0)
+    private var cinemaPlayPauseSignal by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -107,7 +108,8 @@ class MainActivity : ComponentActivity() {
             GrinchTvTheme {
                 GrinchTvNativeApp(
                     viewModel = viewModel,
-                    overlayToggleSignal = overlayToggleSignal
+                    overlayToggleSignal = overlayToggleSignal,
+                    cinemaPlayPauseSignal = cinemaPlayPauseSignal
                 )
             }
         }
@@ -162,7 +164,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // Toggle Cinema player top overlay via Menu / Info / Guide keys
+            // Toggle Cinema player top overlay via Menu/Info/Guide keys, and Play/Pause via OK/Enter when watching
             if (cinemaOpen) {
                 when (event.keyCode) {
                     KeyEvent.KEYCODE_MENU,
@@ -170,6 +172,21 @@ class MainActivity : ComponentActivity() {
                     KeyEvent.KEYCODE_GUIDE -> {
                         overlayToggleSignal++
                         return true
+                    }
+                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                    KeyEvent.KEYCODE_MEDIA_PLAY,
+                    KeyEvent.KEYCODE_MEDIA_PAUSE,
+                    KeyEvent.KEYCODE_SPACE -> {
+                        cinemaPlayPauseSignal++
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_CENTER,
+                    KeyEvent.KEYCODE_ENTER,
+                    KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                        if (!viewModel.isCinemaOverlayVisible) {
+                            cinemaPlayPauseSignal++
+                            return true
+                        }
                     }
                 }
             }
@@ -224,7 +241,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun GrinchTvNativeApp(
     viewModel: MainViewModel,
-    overlayToggleSignal: Int
+    overlayToggleSignal: Int,
+    cinemaPlayPauseSignal: Int
 ) {
     val activeTab by viewModel.activeTab.collectAsState()
     val introVisible by viewModel.introVisible.collectAsState()
@@ -300,49 +318,52 @@ private fun GrinchTvNativeApp(
             }
         }
 
-        // Modals
-        if (searchOpen) {
-            SearchModal(viewModel = viewModel, onDismiss = { viewModel.closeSearch() })
-        }
+        // Modals (hidden while a fullscreen player is open so Android Dialog windows NEVER cover the player!)
+        val playerActive = playbackTarget != null || tvPlayerOpen
+        if (!playerActive) {
+            if (searchOpen) {
+                SearchModal(viewModel = viewModel, onDismiss = { viewModel.closeSearch() })
+            }
 
-        detailTarget?.let { target ->
-            MediaDetailModal(
-                type = target.type,
-                id = target.id,
-                viewModel = viewModel,
-                onDismiss = { viewModel.closeDetail() }
-            )
-        }
+            detailTarget?.let { target ->
+                MediaDetailModal(
+                    type = target.type,
+                    id = target.id,
+                    viewModel = viewModel,
+                    onDismiss = { viewModel.closeDetail() }
+                )
+            }
 
-        personTargetId?.let { pid ->
-            PersonFilmographyModal(
-                personId = pid,
-                viewModel = viewModel,
-                onDismiss = { viewModel.closePerson() }
-            )
-        }
+            personTargetId?.let { pid ->
+                PersonFilmographyModal(
+                    personId = pid,
+                    viewModel = viewModel,
+                    onDismiss = { viewModel.closePerson() }
+                )
+            }
 
-        requestTarget?.let { req ->
-            RequestMediaModal(
-                target = req,
-                viewModel = viewModel,
-                onDismiss = { viewModel.closeRequest() }
-            )
-        }
+            requestTarget?.let { req ->
+                RequestMediaModal(
+                    target = req,
+                    viewModel = viewModel,
+                    onDismiss = { viewModel.closeRequest() }
+                )
+            }
 
-        if (sessionModalOpen) {
-            SessionModal(viewModel = viewModel, onDismiss = { viewModel.closeSessionModal() })
-        }
+            if (sessionModalOpen) {
+                SessionModal(viewModel = viewModel, onDismiss = { viewModel.closeSessionModal() })
+            }
 
-        if (settingsModalOpen) {
-            SettingsModal(viewModel = viewModel, onDismiss = { viewModel.closeSettingsModal() })
-        }
+            if (settingsModalOpen) {
+                SettingsModal(viewModel = viewModel, onDismiss = { viewModel.closeSettingsModal() })
+            }
 
-        updateStatus?.releaseNotes?.let { notes ->
-            ReleaseNotesModal(
-                notes = notes,
-                onDismiss = { viewModel.dismissReleaseNotes() }
-            )
+            updateStatus?.releaseNotes?.let { notes ->
+                ReleaseNotesModal(
+                    notes = notes,
+                    onDismiss = { viewModel.dismissReleaseNotes() }
+                )
+            }
         }
 
         // Fullscreen Native Players (topmost layer)
@@ -359,6 +380,7 @@ private fun GrinchTvNativeApp(
                 target = target,
                 viewModel = viewModel,
                 overlayToggleSignal = overlayToggleSignal,
+                playPauseSignal = cinemaPlayPauseSignal,
                 onClose = { viewModel.closeCinemaPlayer() }
             )
         }

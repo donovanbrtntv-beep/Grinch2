@@ -40,7 +40,7 @@ private data class DiskEpgGuide(
 
 class IptvRepository(private val context: Context) {
     private val json = Json { ignoreUnknownKeys = true }
-    private val epgCacheFile = File(context.cacheDir, "native_epg_cache_v2.json")
+    private val epgCacheFile = File(context.cacheDir, "native_epg_cache_v3.json")
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
@@ -61,39 +61,180 @@ class IptvRepository(private val context: Context) {
     private val diacriticsRe = Regex("\\p{InCombiningDiacriticalMarks}+")
     private val noiseTagsRe = Regex("\\b(fhd|uhd|4k|hd|sd|hevc|h265|vip|fr|france|french)\\b", RegexOption.IGNORE_CASE)
 
-    private val manualEpgAliases = mapOf(
-        "tf1seriefilm" to "tf1seriesfilmsfr",
-        "tf1seriesfilm" to "tf1seriesfilmsfr",
-        "tf1seriesfilms" to "tf1seriesfilmsfr",
-        "tfi" to "tf1fr",
-        "cheri25" to "cherie25fr",
-        "bfm" to "bfmtvfr",
-        "lcp" to "lachaineparlementairefr",
-        "publicsenat" to "lachaineparlementairefr",
-        "equipe" to "lequipe21fr",
-        "lequipe" to "lequipe21fr",
-        "infosport" to "infosportplusfr",
-        "automoto" to "abmoteursfr",
-        "canal+cinemas" to "canalpluscinemafr",
-        "canal+360" to "canalplussport360fr",
-        "canalsport" to "canalplussportfr",
-        "canalseries" to "canalplusseriesfr",
-        "cine+" to "cinepluspremierfr",
-        "cine+premier" to "cinepluspremierfr",
-        "cine+frisson" to "cineplusfrissonfr",
-        "cine+emotion" to "cineplusemotionfr",
-        "cine+classic" to "cineplusclassicfr",
-        "cine+club" to "cineplusclubfr",
-        "cine+famiz" to "cineplusfamizfr",
-        "rmclife" to "cherie25fr",
-        "parispremiere" to "parispremierefr",
-        "tvbreizh" to "tvbreizhfr",
-        "rtl9" to "rtl9fr",
-        "beinsports1" to "beinsports1fr",
-        "beinsports2" to "beinsports2fr",
-        "beinsports3" to "beinsports3fr",
-        "eurosport1" to "eurosport1fr",
-        "eurosport2" to "eurosport2fr"
+    private val manualEpgAliases: Map<String, List<String>> = mapOf(
+        // Généralistes / TNT
+        "tf1" to listOf("TF1.fr", "TF1plus1.fr"),
+        "tfi" to listOf("TF1.fr", "TF1plus1.fr"),
+        "tf1ultra" to listOf("TF1.fr", "TF1plus1.fr"),
+        "tf1seriefilm" to listOf("TF1SeriesFilms.fr"),
+        "tf1seriesfilm" to listOf("TF1SeriesFilms.fr"),
+        "tf1seriesfilms" to listOf("TF1SeriesFilms.fr"),
+        "m6" to listOf("M6.fr", "M64K.fr"),
+        "m64k" to listOf("M64K.fr", "M6.fr"),
+        "tfx" to listOf("NT1.fr"),
+        "nt1" to listOf("NT1.fr"),
+        "rmcstory" to listOf("Numero23.fr"),
+        "numero23" to listOf("Numero23.fr"),
+        "rmclife" to listOf("Cherie25.fr"),
+        "cherie25" to listOf("Cherie25.fr"),
+        "cheri25" to listOf("Cherie25.fr"),
+        "rmcdecouverte" to listOf("RMCDecouverte.fr"),
+        "t18" to listOf("T18.fr"),
+        "novo19" to listOf("NOVO19.fr"),
+        "bfm" to listOf("BFMTV.fr"),
+        "bfmtv" to listOf("BFMTV.fr"),
+        "bfmlyon" to listOf("TeleLyonMetropole.fr"),
+        "bfmalsace" to listOf("Alsace20.fr"),
+        "bfmcotedazur" to listOf("AzurTV.fr"),
+        "bfmnicecotedazur" to listOf("AzurTV.fr"),
+        "bfmnormandie" to listOf("LaChaineNormande.fr"),
+        "bfmmarseille" to listOf("ProvenceAzur.fr"),
+        "bfmmarseilleprovence" to listOf("ProvenceAzur.fr"),
+        "bfmtoulonvar" to listOf("VarAzur.fr"),
+        "bfmvar" to listOf("VarAzur.fr"),
+        "bfmdici" to listOf("DiciTvAlpes.fr", "DiciTvProvence.fr"),
+        "bfmdicialpesdusud" to listOf("DiciTvAlpes.fr"),
+        "bfmdicihauteprovence" to listOf("DiciTvProvence.fr"),
+        "bfmbusiness" to listOf("BFMBusiness.fr"),
+        "cnews" to listOf("CNews.fr", "CNewsPrime.fr"),
+        "lci" to listOf("LCI.fr"),
+        "lcilachaineinfo" to listOf("LCI.fr"),
+        "franceinfo" to listOf("FranceInfo.fr"),
+        "lcp" to listOf("LaChaineParlementaire.fr"),
+        "lcpassembleenationale" to listOf("LaChaineParlementaire.fr"),
+        "publicsenat" to listOf("LaChaineParlementaire.fr"),
+        "lachaineparlementaire" to listOf("LaChaineParlementaire.fr"),
+        "tv5monde" to listOf("TV5Monde.fr", "TV5MondeEurope.fr"),
+        "tv5mondeeurope" to listOf("TV5Monde.fr", "TV5MondeEurope.fr"),
+        "tv8montblanc" to listOf("8MontBlanc.fr"),
+        "cstar" to listOf("CStar.fr"),
+        "cstarhit" to listOf("CStarHitsFrance.fr"),
+        "cstarhitsfrance" to listOf("CStarHitsFrance.fr"),
+        // Sport
+        "equipe" to listOf("LEquipe21.fr"),
+        "lequipe" to listOf("LEquipe21.fr"),
+        "lequipe21" to listOf("LEquipe21.fr"),
+        "lachainelequipe" to listOf("LEquipe21.fr"),
+        "infosport" to listOf("InfosportPlus.fr"),
+        "infosport+" to listOf("InfosportPlus.fr"),
+        "automoto" to listOf("ABMoteurs.fr"),
+        "dazn" to listOf("DAZN.fr"),
+        "dazn1" to listOf("DAZN.fr"),
+        "beinsports1" to listOf("beINSPORTS1.fr"),
+        "beinsport1" to listOf("beINSPORTS1.fr"),
+        "beinsports2" to listOf("beINSPORTS2.fr"),
+        "beinsport2" to listOf("beINSPORTS2.fr"),
+        "beinsports3" to listOf("beINSPORTS3.fr"),
+        "beinsport3" to listOf("beINSPORTS3.fr"),
+        "eurosport" to listOf("Eurosport1.fr"),
+        "eurosport1" to listOf("Eurosport1.fr"),
+        "eurosport2" to listOf("Eurosport2.fr"),
+        "rmcsport1" to listOf("RMCSport1.fr"),
+        "rmcsport2" to listOf("RMCSport2.fr"),
+        "rmcsport3" to listOf("RMCSport3.fr"),
+        "rmcsport4" to listOf("RMCSport4.fr"),
+        "sportenfrance" to listOf("SportEnFrance.fr"),
+        // Canal+
+        "canal+" to listOf("CanalPlus.fr"),
+        "canal" to listOf("CanalPlus.fr"),
+        "canal+cinema" to listOf("CanalPlusCinema.fr"),
+        "canal+cinemas" to listOf("CanalPlusCinema.fr"),
+        "canal+360" to listOf("CanalPlusSport360.fr"),
+        "canal+sport360" to listOf("CanalPlusSport360.fr"),
+        "canalsport" to listOf("CanalPlusSport.fr"),
+        "canal+sport" to listOf("CanalPlusSport.fr"),
+        "canal+foot" to listOf("CanalPlusFoot.fr"),
+        "canal+boxoffice" to listOf("CanalPlusBoxOffice.fr"),
+        "canal+grandecran" to listOf("CanalPlusGrandEcran.fr"),
+        "canal+docs" to listOf("CanalPlusDocs.fr"),
+        "canalseries" to listOf("CanalPlusSeries.fr"),
+        "canal+series" to listOf("CanalPlusSeries.fr"),
+        "canal+kids" to listOf("CanalPlusKIDS.fr"),
+        "canal+pl" to listOf("CanalPlusPremierLeague.fr"),
+        "canal+premierleague" to listOf("CanalPlusPremierLeague.fr"),
+        "canal+ligue1" to listOf("CanalPlusLigue1.fr"),
+        // Ciné+ & OCS & Cinéma/Séries (incl. renames Famiz -> Family, Club -> Festival, Premier -> OCS)
+        "ocs" to listOf("CinePlusPremier.fr", "OCS.fr"),
+        "cine+ocs" to listOf("CinePlusPremier.fr", "OCS.fr"),
+        "cine+" to listOf("CinePlusPremier.fr"),
+        "cine+premier" to listOf("CinePlusPremier.fr"),
+        "cinepremier" to listOf("CinePlusPremier.fr"),
+        "cine+frisson" to listOf("CinePlusFrisson.fr"),
+        "cinefrisson" to listOf("CinePlusFrisson.fr"),
+        "cine+frission" to listOf("CinePlusFrisson.fr"),
+        "cine+emotion" to listOf("CinePlusEmotion.fr"),
+        "cineemotion" to listOf("CinePlusEmotion.fr"),
+        "cine+classic" to listOf("CinePlusClassic.fr"),
+        "cineclassic" to listOf("CinePlusClassic.fr"),
+        "cine+club" to listOf("CinePlusClub.fr"),
+        "cineclub" to listOf("CinePlusClub.fr"),
+        "cine+festival" to listOf("CinePlusClub.fr"),
+        "cinefestival" to listOf("CinePlusClub.fr"),
+        "cine+famiz" to listOf("CinePlusFamiz.fr"),
+        "cinefamiz" to listOf("CinePlusFamiz.fr"),
+        "cine+family" to listOf("CinePlusFamiz.fr"),
+        "cinefamily" to listOf("CinePlusFamiz.fr"),
+        "cinewestern" to listOf("CineWestern.fr"),
+        "13emerue" to listOf("13eRue.fr"),
+        "13erue" to listOf("13eRue.fr"),
+        "tcm" to listOf("TCM.fr"),
+        "tcmcinema" to listOf("TCM.fr"),
+        "syfy" to listOf("Syfy.fr"),
+        "scifi" to listOf("Syfy.fr"),
+        "polar" to listOf("PolarPlus.fr"),
+        "polar+" to listOf("PolarPlus.fr"),
+        "comedie" to listOf("ComediePlus.fr"),
+        "comedie+" to listOf("ComediePlus.fr"),
+        "warnertv" to listOf("WarnerTV.fr"),
+        "warner" to listOf("WarnerTV.fr"),
+        "warnertvnext" to listOf("Toonami.fr", "WarnerTVNext.fr"),
+        "toonami" to listOf("Toonami.fr", "WarnerTVNext.fr"),
+        "parispremiere" to listOf("ParisPremiere.fr"),
+        "tvbreizh" to listOf("TVBreizh.fr"),
+        "rtl9" to listOf("RTL9.fr"),
+        "teva" to listOf("Teva.fr"),
+        "ab1" to listOf("AB1.fr"),
+        // Doc / Jeunesse / Divertissement
+        "tlc" to listOf("DiscoveryScience.fr", "TLC.fr"),
+        "discoveryscience" to listOf("DiscoveryScience.fr", "TLC.fr"),
+        "discovery" to listOf("DiscoveryChannel.fr"),
+        "investigationdiscovery" to listOf("DiscoveryInvestigation.fr"),
+        "abx" to listOf("ABXploreFR.fr"),
+        "abxplore" to listOf("ABXploreFR.fr"),
+        "abexplore" to listOf("ABXploreFR.fr"),
+        "planete" to listOf("PlanetePlus.fr"),
+        "planete+" to listOf("PlanetePlus.fr"),
+        "planet" to listOf("PlanetePlus.fr"),
+        "planete+aventure" to listOf("PlaneteAction.fr"),
+        "planeteaction" to listOf("PlaneteAction.fr"),
+        "planete+crime" to listOf("PLANETEJustice.fr"),
+        "planete+crimeinvestigation" to listOf("PLANETEJustice.fr"),
+        "planetejustice" to listOf("PLANETEJustice.fr"),
+        "histoire" to listOf("Histoire.fr"),
+        "histoiretv" to listOf("Histoire.fr"),
+        "toutelhistoire" to listOf("TouteHistoire.fr"),
+        "ushuaia" to listOf("UshuaiaTV.fr"),
+        "ushuaiatv" to listOf("UshuaiaTV.fr"),
+        "sciencevie" to listOf("ScienceEtVieTV.fr"),
+        "scienceetvie" to listOf("ScienceEtVieTV.fr"),
+        "scienceetvietv" to listOf("ScienceEtVieTV.fr"),
+        "chassepeche" to listOf("ChasseEtPeche.fr"),
+        "chasseetpeche" to listOf("ChasseEtPeche.fr"),
+        "natgeo" to listOf("NationalGeographic.fr"),
+        "nationalgeographic" to listOf("NationalGeographic.fr"),
+        "nationalgeowild" to listOf("NatGeoWild.fr"),
+        "natgeowild" to listOf("NatGeoWild.fr"),
+        "nickelodeonteen" to listOf("Nickelodeon4Teen.fr"),
+        "nickelodeon4teen" to listOf("Nickelodeon4Teen.fr"),
+        "nickelodeonjr" to listOf("NickelodeonJunior.fr"),
+        "nickelodeonjunior" to listOf("NickelodeonJunior.fr"),
+        "nickjunior" to listOf("NickelodeonJunior.fr"),
+        "nrjhits" to listOf("NRJHits.fr"),
+        "m6music" to listOf("M6Music.fr"),
+        "mcmtop" to listOf("MCMTop.fr"),
+        "mezzo" to listOf("Mezzo.fr"),
+        "mezzotv" to listOf("Mezzo.fr"),
+        "crimedistrict" to listOf("CrimeDistrict.fr")
     )
 
     suspend fun loadAllChannels(): List<IptvChannel> = withContext(Dispatchers.IO) {
@@ -167,7 +308,7 @@ class IptvRepository(private val context: Context) {
                         id = if (pendingTvgId.isNotEmpty()) "$pendingTvgId-$idx" else "ch-$idx",
                         tvgId = pendingTvgId,
                         name = name,
-                        logo = if (pendingLogo.startsWith("http")) pendingLogo else "",
+                        logo = resolveLogoUrl(pendingLogo, cleanUrl),
                         group = inferFrenchCategory(name, pendingGroup),
                         channelNumber = pendingChno ?: idx,
                         url = cleanUrl,
@@ -182,6 +323,20 @@ class IptvRepository(private val context: Context) {
             }
         }
         return out
+    }
+
+    private fun resolveLogoUrl(rawLogo: String, streamUrl: String): String {
+        val trimmed = rawLogo.trim()
+        if (trimmed.isEmpty()) return ""
+        if (trimmed.startsWith("https://", true) || trimmed.startsWith("http://", true)) return trimmed
+        if (trimmed.startsWith("//")) return "https:$trimmed"
+        if (trimmed.startsWith("/")) {
+            return runCatching {
+                val resolved = java.net.URI(streamUrl).resolve(trimmed).toString()
+                if (resolved.startsWith("https://", true) || resolved.startsWith("http://", true)) resolved else ""
+            }.getOrDefault("")
+        }
+        return ""
     }
 
     private fun inferFrenchCategory(name: String, existingGroup: String): String {
@@ -281,18 +436,48 @@ class IptvRepository(private val context: Context) {
                             "channel" -> {
                                 inChannel = true
                                 curChannelId = parser.getAttributeValue(null, "id").orEmpty()
+                                if (curChannelId.isNotEmpty()) {
+                                    val fullNorm = normKey(curChannelId.substringBefore('@'))
+                                    val baseNorm = normKey(curChannelId.substringBefore('@').substringBefore('.'))
+                                    if (fullNorm.isNotEmpty() && !nameToId.containsKey(fullNorm)) {
+                                        nameToId[fullNorm] = curChannelId
+                                    }
+                                    if (baseNorm.isNotEmpty() && !nameToId.containsKey(baseNorm)) {
+                                        nameToId[baseNorm] = curChannelId
+                                    }
+                                    val basePlus = baseNorm.replace("plus", "+")
+                                    if (basePlus.isNotEmpty() && !nameToId.containsKey(basePlus)) {
+                                        nameToId[basePlus] = curChannelId
+                                    }
+                                    val baseNoPlus = baseNorm.replace("+", "plus")
+                                    if (baseNoPlus.isNotEmpty() && !nameToId.containsKey(baseNoPlus)) {
+                                        nameToId[baseNoPlus] = curChannelId
+                                    }
+                                }
                             }
                             "display-name" -> if (inChannel && curChannelId.isNotEmpty()) {
                                 val text = safeNextText(parser).trim()
                                 if (text.isNotEmpty()) {
-                                    nameToId[normKey(text)] = curChannelId
+                                    val k = normKey(text)
+                                    if (k.isNotEmpty()) {
+                                        nameToId[k] = curChannelId
+                                        val kPlus = k.replace("+", "plus")
+                                        val kSym = k.replace("plus", "+")
+                                        if (!nameToId.containsKey(kPlus)) nameToId[kPlus] = curChannelId
+                                        if (!nameToId.containsKey(kSym)) nameToId[kSym] = curChannelId
+                                    }
                                 }
                             }
                             "icon" -> {
                                 val src = parser.getAttributeValue(null, "src")
                                 if (!src.isNullOrBlank() && src.startsWith("http")) {
-                                    if (inChannel && curChannelId.isNotEmpty() && !icons.containsKey(curChannelId)) {
-                                        icons[curChannelId] = src
+                                    if (inChannel && curChannelId.isNotEmpty()) {
+                                        val existing = icons[curChannelId]
+                                        val isSvg = src.substringBefore('?').endsWith(".svg", ignoreCase = true)
+                                        val existingSvg = existing?.substringBefore('?')?.endsWith(".svg", ignoreCase = true) == true
+                                        if (existing == null || (existingSvg && !isSvg)) {
+                                            icons[curChannelId] = src
+                                        }
                                     } else if (inProg && curIcon == null) {
                                         curIcon = src
                                     }
@@ -371,21 +556,72 @@ class IptvRepository(private val context: Context) {
         return noDia.replace(noiseTagsRe, " ").replace(Regex("[^a-z0-9+]"), "")
     }
 
+    private fun hasPrograms(guide: EpgGuideData, id: String?): Boolean =
+        !id.isNullOrBlank() && !guide.byChannelId[id].isNullOrEmpty()
+
+    private fun resolveCandidateList(rawKeys: List<String>, guide: EpgGuideData, requirePrograms: Boolean): String? {
+        fun tryRawId(candidate: String?): String? {
+            if (candidate.isNullOrBlank()) return null
+            if (requirePrograms) {
+                if (hasPrograms(guide, candidate)) return candidate
+            } else {
+                if (guide.iconByChannelId[candidate]?.isNotBlank() == true) return candidate
+            }
+            // Case-insensitive / normalized lookup against channelNameToId (handles CinePlusFamiz.fr vs cineplusfamizfr)
+            val normFull = normKey(candidate.substringBefore('@'))
+            val mapped = guide.channelNameToId[normFull]
+                ?: guide.channelNameToId[normKey(candidate.substringBefore('@').substringBefore('.'))]
+            if (mapped != null) {
+                if (requirePrograms && hasPrograms(guide, mapped)) return mapped
+                if (!requirePrograms && guide.iconByChannelId[mapped]?.isNotBlank() == true) return mapped
+            }
+            val directMatch = if (requirePrograms) {
+                guide.byChannelId.keys.firstOrNull {
+                    it.equals(candidate, ignoreCase = true) && hasPrograms(guide, it)
+                }
+            } else {
+                guide.iconByChannelId.keys.firstOrNull {
+                    it.equals(candidate, ignoreCase = true) && guide.iconByChannelId[it]?.isNotBlank() == true
+                }
+            }
+            return directMatch
+        }
+
+        for (raw in rawKeys) {
+            if (raw.isBlank()) continue
+            tryRawId(raw)?.let { return it }
+            val strippedAt = raw.substringBefore('@')
+            if (strippedAt != raw) tryRawId(strippedAt)?.let { return it }
+
+            val variants = linkedSetOf(
+                normKey(raw),
+                BouyguesSorter.normalizeChannelKey(raw),
+                normKey(raw).replace("+", "plus"),
+                normKey(raw).replace("plus", "+"),
+                BouyguesSorter.normalizeChannelKey(raw).replace("+", "plus"),
+                BouyguesSorter.normalizeChannelKey(raw).replace("plus", "+")
+            ).filter { it.isNotEmpty() }
+
+            for (v in variants) {
+                manualEpgAliases[v]?.forEach { aliasId ->
+                    tryRawId(aliasId)?.let { return it }
+                }
+                guide.channelNameToId[v]?.let { mapped ->
+                    tryRawId(mapped)?.let { return it }
+                }
+            }
+        }
+        return null
+    }
+
     fun resolveEpgChannelId(channel: IptvChannel, guide: EpgGuideData?): String? {
         if (guide == null) return null
-        if (channel.tvgId.isNotBlank()) {
-            if (guide.byChannelId.containsKey(channel.tvgId)) return channel.tvgId
-            val stripped = channel.tvgId.substringBefore('@')
-            if (guide.byChannelId.containsKey(stripped)) return stripped
+        val keys = buildList {
+            if (channel.tvgId.isNotBlank()) add(channel.tvgId)
+            add(channel.name)
+            channel.allStreams.forEach { if (it.rawName.isNotBlank() && it.rawName != channel.name) add(it.rawName) }
         }
-        val key = normKey(channel.name)
-        manualEpgAliases[key]?.let { alias ->
-            if (guide.byChannelId.containsKey(alias)) return alias
-        }
-        guide.channelNameToId[key]?.let { return it }
-        val keyNoPlus = key.replace("+", "plus")
-        guide.channelNameToId[keyNoPlus]?.let { return it }
-        return null
+        return resolveCandidateList(keys, guide, requirePrograms = true)
     }
 
     fun getNowNext(channel: IptvChannel, guide: EpgGuideData?, effectiveNowMs: Long): EpgNowNext {
@@ -404,8 +640,18 @@ class IptvRepository(private val context: Context) {
     }
 
     fun getChannelEpgLogo(channel: IptvChannel, guide: EpgGuideData?): String {
-        val id = resolveEpgChannelId(channel, guide) ?: return ""
-        return guide?.iconByChannelId?.get(id).orEmpty()
+        if (guide == null) return ""
+        val byProgId = resolveEpgChannelId(channel, guide)
+        if (byProgId != null) {
+            guide.iconByChannelId[byProgId]?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+        val keys = buildList {
+            if (channel.tvgId.isNotBlank()) add(channel.tvgId)
+            add(channel.name)
+            channel.allStreams.forEach { if (it.rawName.isNotBlank() && it.rawName != channel.name) add(it.rawName) }
+        }
+        val iconId = resolveCandidateList(keys, guide, requirePrograms = false)
+        return if (iconId != null) guide.iconByChannelId[iconId].orEmpty() else ""
     }
 
     private val eveningFillerRe = Regex(

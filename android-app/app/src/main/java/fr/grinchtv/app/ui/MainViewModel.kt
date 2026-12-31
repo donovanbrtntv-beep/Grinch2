@@ -137,6 +137,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _activeChannel = MutableStateFlow<IptvChannel?>(null)
     val activeChannel: StateFlow<IptvChannel?> = _activeChannel.asStateFlow()
 
+    private val _lastWatchedChannelId = MutableStateFlow<String?>(null)
+    val lastWatchedChannelId: StateFlow<String?> = _lastWatchedChannelId.asStateFlow()
+
+    private val _restoreChannelFocusId = MutableStateFlow<String?>(null)
+    val restoreChannelFocusId: StateFlow<String?> = _restoreChannelFocusId.asStateFlow()
+
     private val _epgGuide = MutableStateFlow<EpgGuideData?>(null)
     val epgGuide: StateFlow<EpgGuideData?> = _epgGuide.asStateFlow()
 
@@ -145,6 +151,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _healthRevision = MutableStateFlow(0)
     val healthRevision: StateFlow<Int> = _healthRevision.asStateFlow()
+
+    private val _delayRevision = MutableStateFlow(0)
+    val delayRevision: StateFlow<Int> = _delayRevision.asStateFlow()
 
     // User state (persisted locally + synced via Firebase REST)
     private val _watchlist = MutableStateFlow(store.loadWatchlist())
@@ -254,13 +263,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val target = channel ?: _activeChannel.value ?: _channels.value.firstOrNull()
         if (target != null) {
             _activeChannel.value = target
+            _lastWatchedChannelId.value = target.id
             _tvPlayerOpen.value = true
         } else {
             _activeTab.value = AppTab.TV
         }
     }
 
-    fun closeTvPlayer() { _tvPlayerOpen.value = false }
+    fun closeTvPlayer() {
+        _restoreChannelFocusId.value = _activeChannel.value?.id ?: _lastWatchedChannelId.value
+        _tvPlayerOpen.value = false
+    }
+
+    fun consumeRestoreChannelFocus() {
+        _restoreChannelFocusId.value = null
+    }
 
     fun playMedia(target: PlaybackTarget) {
         _playbackTarget.value = target
@@ -273,7 +290,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun handleBack(): Boolean {
         return when {
             _playbackTarget.value != null -> { _playbackTarget.value = null; true }
-            _tvPlayerOpen.value -> { _tvPlayerOpen.value = false; true }
+            _tvPlayerOpen.value -> { closeTvPlayer(); true }
             _requestTarget.value != null -> { _requestTarget.value = null; true }
             _personTargetId.value != null -> { _personTargetId.value = null; true }
             _settingsModalOpen.value -> { _settingsModalOpen.value = false; true }
@@ -433,6 +450,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectChannel(channel: IptvChannel, openFullscreen: Boolean = false) {
         _activeChannel.value = channel
+        _lastWatchedChannelId.value = channel.id
         if (openFullscreen) _tvPlayerOpen.value = true
     }
 
@@ -441,7 +459,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (list.isEmpty()) return
         val curIdx = _activeChannel.value?.let { cur -> list.indexOfFirst { it.id == cur.id } } ?: -1
         val nextIdx = if (curIdx == -1) 0 else ((curIdx + delta) % list.size + list.size) % list.size
-        _activeChannel.value = list[nextIdx]
+        val next = list[nextIdx]
+        _activeChannel.value = next
+        _lastWatchedChannelId.value = next.id
     }
 
     fun getNowNext(channel: IptvChannel, nowMs: Long = System.currentTimeMillis()): EpgNowNext =
@@ -456,6 +476,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun getChannelLogo(channel: IptvChannel): String =
         channel.logo.ifBlank { iptv.getChannelEpgLogo(channel, _epgGuide.value) }
 
+    fun getChannelFallbackLogo(channel: IptvChannel): String =
+        iptv.getChannelEpgLogo(channel, _epgGuide.value)
+
     fun getSortedStreams(channel: IptvChannel): List<IptvStreamSource> =
         store.sortStreamsByHealth(channel.allStreams)
 
@@ -469,6 +492,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun recordStreamFailure(url: String, kind: StreamFailureKind) {
         if (store.recordStreamFailure(url, kind)) _healthRevision.value++
     }
+
+    fun recordAutoStreamDelayMs(url: String?, measuredMs: Long): Long {
+        val prev = store.getStreamDelayMs(url)
+        val smoothed = store.recordAutoStreamDelayMs(url, measuredMs)
+        if (kotlin.math.abs(smoothed - prev) >= 1500L) {
+            _delayRevision.value++
+        }
+        return smoothed
+    }
+
+    fun getStreamDelayMs(url: String?): Long = store.getStreamDelayMs(url)
 
     fun estimateDelayMs(url: String?): Long = store.estimateDelayMs(url)
 
