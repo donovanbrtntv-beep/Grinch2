@@ -320,6 +320,9 @@ private fun GrinchTvNativeApp(
         val showActionLabels = maxWidth >= 860.dp
         val focusManager = LocalFocusManager.current
         val homePrimaryFocus = remember { FocusRequester() }
+        val catalogPrimaryFocus = remember { FocusRequester() }
+        val tvPrimaryFocus = remember { FocusRequester() }
+        val watchlistPrimaryFocus = remember { FocusRequester() }
 
         Column(
             modifier = Modifier
@@ -332,11 +335,13 @@ private fun GrinchTvNativeApp(
                 isWide = isWide,
                 showActionLabels = showActionLabels,
                 onMoveDown = {
-                    val movedToHero = activeTab == AppTab.HOME &&
-                        runCatching { homePrimaryFocus.requestFocus(); true }.getOrDefault(false)
-                    if (!movedToHero) {
-                        focusManager.moveFocus(FocusDirection.Down)
+                    val targetFocus = when (activeTab) {
+                        AppTab.HOME -> homePrimaryFocus
+                        AppTab.MOVIES, AppTab.SERIES, AppTab.ANIMES -> catalogPrimaryFocus
+                        AppTab.TV -> tvPrimaryFocus
+                        AppTab.WATCHLIST -> watchlistPrimaryFocus
                     }
+                    runCatching { targetFocus.requestFocus(); true }.getOrDefault(false)
                 },
                 onSelectTab = { viewModel.selectTab(it) },
                 onOpenSearch = { viewModel.openSearch() },
@@ -356,10 +361,19 @@ private fun GrinchTvNativeApp(
                     AppTab.MOVIES, AppTab.SERIES, AppTab.ANIMES -> CatalogScreen(
                         tab = activeTab,
                         viewModel = viewModel,
-                        isWide = isWide
+                        isWide = isWide,
+                        primaryFocus = catalogPrimaryFocus
                     )
-                    AppTab.TV -> LiveTvScreen(viewModel = viewModel, isWide = isWide)
-                    AppTab.WATCHLIST -> WatchlistScreen(viewModel = viewModel, isWide = isWide)
+                    AppTab.TV -> LiveTvScreen(
+                        viewModel = viewModel,
+                        isWide = isWide,
+                        primaryFocus = tvPrimaryFocus
+                    )
+                    AppTab.WATCHLIST -> WatchlistScreen(
+                        viewModel = viewModel,
+                        isWide = isWide,
+                        primaryFocus = watchlistPrimaryFocus
+                    )
                 }
             }
 

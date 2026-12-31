@@ -129,7 +129,7 @@ fun TopNavBar(
     session: SessionState?,
     isWide: Boolean,
     showActionLabels: Boolean = isWide,
-    onMoveDown: (() -> Unit)? = null,
+    onMoveDown: (() -> Boolean)? = null,
     onSelectTab: (AppTab) -> Unit,
     onOpenSearch: () -> Unit,
     onOpenSession: () -> Unit,
@@ -143,12 +143,8 @@ fun TopNavBar(
     val settingsRequester = remember { FocusRequester() }
 
     val moveDownAction: () -> Boolean = {
-        if (onMoveDown != null) {
-            onMoveDown()
-            true
-        } else {
-            focusManager.moveFocus(FocusDirection.Down)
-        }
+        val handled = onMoveDown?.invoke() ?: false
+        handled || focusManager.moveFocus(FocusDirection.Down)
     }
 
     Row(
@@ -567,11 +563,12 @@ fun MediaCarouselRow(
 fun FilterChipItem(
     label: String,
     selected: Boolean,
+    modifier: Modifier = Modifier,
     dotColor: Color? = null,
     onClick: () -> Unit
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .tvFocusable(
                 shape = RoundedCornerShape(8.dp),
                 focusedScale = 1.03f,

@@ -254,20 +254,6 @@ class TmdbRepository {
         config: StreamConfig
     ): Boolean = withContext(Dispatchers.IO) {
         when (source) {
-            PlayerSource.HEIWA -> runCatching {
-                val base = config.heiwaBaseUrl.trimEnd('/')
-                val req = Request.Builder()
-                    .url("$base/api/v1/media/${target.type}/${target.id}")
-                    .header("Accept", "application/json")
-                    .header("X-Requested-With", "heiwa-web")
-                    .build()
-                client.newCall(req).execute().use { r ->
-                    if (!r.isSuccessful) return@use false
-                    val obj = json.parseToJsonElement(r.body?.string().orEmpty()).jsonObject
-                    obj["hasLinks"]?.jsonPrimitive?.booleanOrNull == true
-                }
-            }.getOrDefault(false)
-
             PlayerSource.BLINKFLUX -> runCatching {
                 val route = if (target.type == "movie") "movies/${target.id}"
                 else "series/${target.id}/${target.season.coerceAtLeast(1)}/${target.episode.coerceAtLeast(1)}"
@@ -547,62 +533,6 @@ class TmdbRepository {
         )
     }
 
-    suspend fun checkHeiwaInfo(
-        tmdbId: Int,
-        type: String,
-        config: StreamConfig,
-        localServerBaseUrl: String
-    ): HeiwaAvailabilityInfo = withContext(Dispatchers.IO) {
-        val local = localServerBaseUrl.trimEnd('/')
-        if (local.isNotEmpty()) {
-            val baseEnc = java.net.URLEncoder.encode(config.heiwaBaseUrl.trimEnd('/'), "UTF-8")
-            val fromLocal = runCatching {
-                val req = Request.Builder()
-                    .url("$local/api/heiwa/availability?type=$type&id=$tmdbId&base=$baseEnc&refresh=1")
-                    .header("Accept", "application/json")
-                    .build()
-                client.newCall(req).execute().use { r ->
-                    if (!r.isSuccessful) return@use null
-                    val obj = json.parseToJsonElement(r.body?.string().orEmpty()).jsonObject
-                    val available = obj["available"]?.jsonPrimitive?.booleanOrNull == true
-                    val hq = obj["hauteQualite"]?.jsonPrimitive?.booleanOrNull
-                    val qStatus = (obj["qualityStatus"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() && it != "null" }
-                    val hdLangs = obj["hdLanguages"]?.jsonArray?.mapNotNull { it.jsonPrimitive.content.takeIf(String::isNotBlank) }.orEmpty()
-                    val camLangs = obj["camLanguages"]?.jsonArray?.mapNotNull { it.jsonPrimitive.content.takeIf(String::isNotBlank) }.orEmpty()
-                    HeiwaAvailabilityInfo(
-                        available = available,
-                        hauteQualite = hq,
-                        qualityStatus = qStatus,
-                        hdLanguages = hdLangs,
-                        camLanguages = camLangs
-                    )
-                }
-            }.getOrNull()
-            if (fromLocal != null) return@withContext fromLocal
-        }
-
-        runCatching {
-            val base = config.heiwaBaseUrl.trimEnd('/')
-            val req = Request.Builder()
-                .url("$base/api/v1/media/$type/$tmdbId")
-                .header("Accept", "application/json")
-                .header("X-Requested-With", "heiwa-web")
-                .build()
-            client.newCall(req).execute().use { r ->
-                if (!r.isSuccessful) return@use HeiwaAvailabilityInfo(available = false)
-                val obj = json.parseToJsonElement(r.body?.string().orEmpty()).jsonObject
-                val hasLinks = obj["hasLinks"]?.jsonPrimitive?.booleanOrNull == true
-                val hq = obj["hauteQualite"]?.jsonPrimitive?.booleanOrNull
-                    ?: obj["haute_qualite"]?.jsonPrimitive?.booleanOrNull
-                HeiwaAvailabilityInfo(
-                    available = hasLinks,
-                    hauteQualite = hq,
-                    qualityStatus = if (hasLinks && hq == true) "hd" else null
-                )
-            }
-        }.getOrDefault(HeiwaAvailabilityInfo(available = false))
-    }
-
     suspend fun resolveUpcomingFranceRelease(
         details: TmdbMediaDetails,
         type: String,
@@ -650,8 +580,6 @@ class TmdbRepository {
             season = 1,
             episode = 1
         )
-        val hasHeiwa = checkHeiwaInfo(details.id, type, config, localServerBaseUrl).available
-        if (hasHeiwa) return null
         val hasBlink = checkAvailability(PlayerSource.BLINKFLUX, target, config)
         if (hasBlink) return null
         val hasMoviez = checkAvailability(PlayerSource.MOVIEZ, target, config)
@@ -668,57 +596,7 @@ class TmdbRepository {
         val todayFR = todayFranceIso()
         val baseDate = details.release_date?.trim()?.take(10).orEmpty()
         val rows = fetchMovieReleaseDates(details.id).orEmpty()
-        val heiwaInfo = checkHeiwaInfo(details.id, "movie", config, localServerBaseUrl)
-        val dateEstimate = computeMovieCamHdEstimate(rows, baseDate, todayFR)
-
-        return when {
-            heiwaInfo.available && heiwaInfo.qualityStatus == "hd" -> {
-                val langsText = heiwaInfo.hdLanguages.joinToString(", ")
-                val isRecentOrWindow = dateEstimate != null ||
-                    !Regex("""^\d{4}-\d{2}-\d{2}$""").matches(baseDate) ||
-                    diffDaysFromTodayFR(baseDate) >= -240
-                if (!isRecentOrWindow) null else MovieCamHdEstimate(
-                    phase = "hd",
-                    confirmed = true,
-                    badgeLabel = "HD disponible",
-                    detailLabel = if (langsText.isNotBlank()) "HeiwaStream · $langsText" else "Version HD confirmée sur HeiwaStream",
-                    tooltip = if (dateEstimate != null) "Version HD déjà disponible sur HeiwaStream (${dateEstimate.tooltip})" else "Version HD confirmée en temps réel sur HeiwaStream"
-                )
-            }
-            heiwaInfo.available && heiwaInfo.qualityStatus == "mixed" -> {
-                val parts = mutableListOf<String>()
-                if (heiwaInfo.hdLanguages.isNotEmpty()) parts.add("HD : ${heiwaInfo.hdLanguages.joinToString(", ")}")
-                if (heiwaInfo.camLanguages.isNotEmpty()) parts.add("CAM : ${heiwaInfo.camLanguages.joinToString(", ")}")
-                dateEstimate?.endIso?.let { parts.add("HD complète vers le ${formatFranceDateFull(it)}") }
-                MovieCamHdEstimate(
-                    phase = "mixed",
-                    confirmed = true,
-                    startIso = dateEstimate?.startIso,
-                    endIso = dateEstimate?.endIso,
-                    badgeLabel = "HD partielle",
-                    detailLabel = parts.joinToString(" · ").ifBlank { "Certaines versions encore en CAM sur HeiwaStream" },
-                    tooltip = dateEstimate?.tooltip ?: "Qualité mixte détectée en temps réel sur HeiwaStream"
-                )
-            }
-            heiwaInfo.available && heiwaInfo.qualityStatus == "cam" -> {
-                val camText = if (heiwaInfo.camLanguages.isNotEmpty()) " (${heiwaInfo.camLanguages.joinToString(", ")})" else ""
-                val isTransition = dateEstimate?.phase == "transition"
-                MovieCamHdEstimate(
-                    phase = "cam",
-                    confirmed = true,
-                    startIso = dateEstimate?.startIso,
-                    endIso = dateEstimate?.endIso,
-                    badgeLabel = "Version CAM",
-                    detailLabel = when {
-                        dateEstimate != null && isTransition -> "Toujours CAM$camText · ${dateEstimate.detailLabel}"
-                        dateEstimate != null -> dateEstimate.detailLabel
-                        else -> "Confirmé CAM sur HeiwaStream$camText"
-                    },
-                    tooltip = dateEstimate?.tooltip ?: "Confirmé CAM en temps réel sur HeiwaStream$camText"
-                )
-            }
-            else -> dateEstimate
-        }
+        return computeMovieCamHdEstimate(rows, baseDate, todayFR)
     }
 
     suspend fun sendDiscordRequest(target: RequestModalTarget, note: String): Result<Unit> =

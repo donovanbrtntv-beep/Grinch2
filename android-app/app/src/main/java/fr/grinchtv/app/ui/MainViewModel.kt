@@ -708,7 +708,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveStreamConfig(config: StreamConfig) {
         val clean = config.copy(
-            heiwaBaseUrl = config.heiwaBaseUrl.trim().trimEnd('/'),
             blinkFluxBaseUrl = config.blinkFluxBaseUrl.trim().trimEnd('/'),
             blinkFluxApiKey = config.blinkFluxApiKey.trim(),
             moviezBaseUrl = config.moviezBaseUrl.trim().trimEnd('/'),
@@ -841,17 +840,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val s = target.season.coerceAtLeast(1)
         val e = target.episode.coerceAtLeast(1)
         return when (source) {
-            PlayerSource.HEIWA -> {
-                val base = cfg.heiwaBaseUrl.trimEnd('/')
-                val rawUrl = if (target.type == "movie") {
-                    "$base/embed/movie/${target.id}"
-                } else {
-                    val sPad = s.toString().padStart(2, '0')
-                    val ePad = e.toString().padStart(2, '0')
-                    "$base/embed/tv/${target.id}/$sPad/$ePad"
-                }
-                if (target.lang == "vostfr") "$rawUrl?lang=vostfr" else rawUrl
-            }
             PlayerSource.BLINKFLUX -> {
                 val route = if (target.type == "movie") "movies/${target.id}/player" else "series/${target.id}/player"
                 val baseEncoded = java.net.URLEncoder.encode(cfg.blinkFluxBaseUrl, "UTF-8")

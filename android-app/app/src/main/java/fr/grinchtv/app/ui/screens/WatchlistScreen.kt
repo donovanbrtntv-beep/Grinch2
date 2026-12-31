@@ -32,6 +32,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,7 +49,8 @@ import fr.grinchtv.app.ui.theme.tvFocusable
 @Composable
 fun WatchlistScreen(
     viewModel: MainViewModel,
-    isWide: Boolean
+    isWide: Boolean,
+    primaryFocus: FocusRequester? = null
 ) {
     val watchlist by viewModel.watchlist.collectAsState()
     val history by viewModel.history.collectAsState()
@@ -87,11 +90,19 @@ fun WatchlistScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    rows[rowIdx].forEach { item ->
+                    rows[rowIdx].forEachIndexed { colIdx, item ->
                         MediaPosterCard(
                             media = item.toTmdbMedia(),
                             width = null,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .then(
+                                    if (rowIdx == 0 && colIdx == 0 && primaryFocus != null) {
+                                        Modifier.focusRequester(primaryFocus)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .weight(1f),
                             onClick = { viewModel.openDetail(item.type, item.id) }
                         )
                     }
@@ -116,6 +127,13 @@ fun WatchlistScreen(
                 if (history.isNotEmpty()) {
                     Row(
                         modifier = Modifier
+                            .then(
+                                if (watchlist.isEmpty() && primaryFocus != null) {
+                                    Modifier.focusRequester(primaryFocus)
+                                } else {
+                                    Modifier
+                                }
+                            )
                             .tvFocusable(
                                 shape = RoundedCornerShape(8.dp),
                                 unfocusedBorderColor = GrinchColors.BorderLight,

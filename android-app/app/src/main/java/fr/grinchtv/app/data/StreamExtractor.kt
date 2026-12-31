@@ -29,7 +29,8 @@ data class ExtractedStream(
     val label: String,
     val hoster: String,
     val quality: String = "",
-    val language: String = ""
+    val language: String = "",
+    val usePlatformHttp: Boolean = false
 )
 
 /**
@@ -181,8 +182,22 @@ object StreamExtractor {
     private val voeRedirectRe = Regex("""window\.location\.href\s*=\s*['"](https?://[^'"]+)['"]""", RegexOption.IGNORE_CASE)
     private val sibnetSrcRe = Regex("""player\.src\(\[\{\s*src:\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
     private val passMd5Re = Regex("""/pass_md5/[^\s"'<>]+""", RegexOption.IGNORE_CASE)
-    private val blinkPayloadRe = Regex("const\\s+ENCRYPTED_PAYLOAD\\s*=\\s*\"([^\"]+)\"", RegexOption.IGNORE_CASE)
-    private val blinkIvRe = Regex("const\\s+ENCRYPTED_IV\\s*=\\s*\"([^\"]+)\"", RegexOption.IGNORE_CASE)
+    private val blinkPayloadRe = Regex("""ENCRYPTED_PAYLOAD\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+    private val blinkIvRe = Regex("""ENCRYPTED_IV\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+    private val swiftFlowSignedMp4Re = Regex("""https?://[^\s"'<>\\]+\.mp4\?[^\s"'<>\\]*ff=[^\s"'<>\\]+""", RegexOption.IGNORE_CASE)
+
+    private val swiftFlowProxies = listOf(
+        "https://falzey.lol",
+        "https://cheksum.lol",
+        "https://movix.dog"
+    )
+
+    private val noRedirectClient: OkHttpClient by lazy {
+        okHttpClient.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    }
 
     /**
      * Resolves all directly playable ExoPlayer streams for the requested PlayerSource.
@@ -199,7 +214,6 @@ object StreamExtractor {
         when (source) {
             PlayerSource.MOVIEZ -> extractMoviez(target, config.moviezBaseUrl, userAgent)
             PlayerSource.NYXORA -> extractNyxora(target, config.nyxoraBaseUrl, userAgent, maxCandidates)
-            PlayerSource.HEIWA -> extractHeiwa(target, config.heiwaBaseUrl, cookies, userAgent, maxCandidates)
             PlayerSource.BLINKFLUX -> extractBlinkFlux(target, config, userAgent)
         }
     }
@@ -383,74 +397,7 @@ object StreamExtractor {
         }
     }
 
-    // ==================== HEIWASTREAM (uses CF cookies from WebView when available) ====================
-
-    private fun extractHeiwa(
-        target: PlaybackTarget,
-        rawBase: String,
-        cookies: String?,
-        ua: String,
-        maxCandidates: Int
-    ): List<ExtractedStream> {
-        val base = rawBase.trim().trimEnd('/').ifEmpty { DEFAULT_HEIWA_BASE_URL }
-        val headers = mutableMapOf(
-            "Accept" to "application/json",
-            "X-Requested-With" to "heiwa-web",
-            "Referer" to "$base/",
-            "User-Agent" to ua
-        )
-        if (!cookies.isNullOrBlank()) headers["Cookie"] = cookies
-
-        val apiUrl = if (target.type == "movie") {
-            "$base/api/v1/media/movie/${target.id}"
-        } else {
-            val s = target.season.coerceAtLeast(1)
-            val e = target.episode.coerceAtLeast(1)
-            "$base/api/v1/media/tv/${target.id}?season=$s&episode=$e"
-        }
-        val body = httpGet(apiUrl, headers) ?: return emptyList()
-        if (body.trimStart().startsWith("<")) return emptyList() // CF challenge page
-
-        val links = mutableListOf<String>()
-        m3u8UrlRe.findAll(body).forEach { links.add(cleanUrl(it.value)) }
-        mp4UrlRe.findAll(body).forEach { links.add(cleanUrl(it.value)) }
-
-        val embedMatches = Regex("""https?://[^"'\\\s]+(?:/e/|embed-|/iframe/|/v/)[^"'\\\s]+""", RegexOption.IGNORE_CASE)
-            .findAll(body)
-            .map { cleanUrl(it.value) }
-            .distinct()
-            .take(8)
-            .toList()
-
-        val out = mutableListOf<ExtractedStream>()
-        val seen = HashSet<String>()
-
-        for (direct in links.distinct()) {
-            if (!isUsefulVideoUrl(direct)) continue
-            if (out.size >= maxCandidates) break
-            if (seen.add(direct)) {
-                out.add(
-                    ExtractedStream(
-                        url = direct,
-                        isHls = isHlsUrl(direct),
-                        headers = mapOf("User-Agent" to ua, "Referer" to "$base/"),
-                        label = "Heiwa Direct",
-                        hoster = "HeiwaStream"
-                    )
-                )
-            }
-        }
-        for (embed in embedMatches) {
-            if (out.size >= maxCandidates) break
-            val stream = runCatching {
-                extractByHost(embed, "", "", target.lang.uppercase(Locale.US), "Heiwa", ua)
-            }.getOrNull() ?: continue
-            if (seen.add(stream.url)) out.add(stream)
-        }
-        return out
-    }
-
-    // ==================== BLINKFLUX MP4 (player HTML -> ENCRYPTED_PAYLOAD -> route=unlock -> signed MP4) ====================
+    // ==================== BLINKFLUX / SWIFTFLOW MP4 (ONYX SwiftFlowExtractor logic) ====================
 
     private fun extractBlinkFlux(
         target: PlaybackTarget,
@@ -458,72 +405,242 @@ object StreamExtractor {
         ua: String
     ): List<ExtractedStream> {
         val base = config.blinkFluxBaseUrl.trim().trimEnd('/').ifEmpty { DEFAULT_BLINKFLUX_BASE_URL }
-        val apiKey = config.blinkFluxApiKey.trim().ifEmpty { DEFAULT_BLINKFLUX_API_KEY }
         val origin = originOf(base) ?: "https://blinkflux.lol"
-        val host = origin.toHttpUrlOrNull()?.host?.lowercase(Locale.US) ?: "blinkflux.lol"
-
-        val route = if (target.type == "movie") "movies/${target.id}/player" else "series/${target.id}/player"
+        val apiKey = config.blinkFluxApiKey.trim().ifEmpty { DEFAULT_BLINKFLUX_API_KEY }
+        val encodedKey = URLEncoder.encode(apiKey, "UTF-8")
         val sep = if (base.contains("?")) "&" else "?"
-        val playerUrl = if (target.type == "movie") {
-            "$base${sep}route=$route&api_key=${URLEncoder.encode(apiKey, "UTF-8")}"
+        val s = target.season.coerceAtLeast(1)
+        val e = target.episode.coerceAtLeast(1)
+        val isSeries = target.type != "movie"
+
+        val baseCandidates = listOf(origin, "https://blinkflux.lol", "https://swiftflow.lol").distinct()
+        val apiBaseFor: (String) -> String = { orig ->
+            if (orig == origin && base.contains("index.php")) base else "$orig/api/v1/index.php"
+        }
+
+        val out = mutableListOf<ExtractedStream>()
+        val seenUrls = HashSet<String>()
+
+        // 1) Fetch /stream JSON first for metadata (language, quality, file size) + multi-source list
+        data class SwiftMeta(val url: String, val lang: String, val quality: String, val size: String)
+        val streamMetaList = mutableListOf<SwiftMeta>()
+        val streamRoutes = if (isSeries) {
+            listOf("series/${target.id}/stream&season=$s&episode=$e", "series/${target.id}/$s/$e/stream")
         } else {
-            val s = target.season.coerceAtLeast(1)
-            val e = target.episode.coerceAtLeast(1)
-            "$base${sep}route=$route&season=$s&episode=$e&api_key=${URLEncoder.encode(apiKey, "UTF-8")}"
+            listOf("movies/${target.id}/stream")
         }
 
-        val html = httpGet(
-            playerUrl,
-            mapOf(
-                "Accept" to "text/html,application/xhtml+xml,*/*;q=0.8",
-                "User-Agent" to ua,
-                "Referer" to "https://grinchtv.local/"
-            )
-        ) ?: return emptyList()
-
-        val payload = blinkPayloadRe.find(html)?.groupValues?.get(1)?.replace("\\/", "/") ?: return emptyList()
-        val iv = blinkIvRe.find(html)?.groupValues?.get(1) ?: return emptyList()
-
-        val unlockUrl = "$base${sep}route=unlock&api_key=${URLEncoder.encode(apiKey, "UTF-8")}"
-        val unlockBody = """{"token":"","payload":${quoteJson(payload)},"iv":${quoteJson(iv)},"site":${quoteJson(host)}}"""
-            .toRequestBody("application/json; charset=utf-8".toMediaType())
-
-        val unlockResp = httpPost(
-            url = unlockUrl,
-            body = unlockBody,
-            headers = mapOf(
-                "Accept" to "application/json",
-                "Origin" to origin,
-                "Referer" to playerUrl,
-                "User-Agent" to ua
-            )
-        ) ?: return emptyList()
-
-        val obj = runCatching { json.parseToJsonElement(unlockResp).jsonObject }.getOrNull() ?: return emptyList()
-        val directUrl = obj["url"]?.jsonPrimitive?.content?.trim().orEmpty()
-        if (!directUrl.startsWith("http")) return emptyList()
-
-        // Test playable headers (no-referrer first, matching BlinkFlux <meta referrer="no-referrer">, then with Referer)
-        val noRefHeaders = mapOf("User-Agent" to ua)
-        val refHeaders = mapOf("User-Agent" to ua, "Referer" to "$origin/")
-        val workingHeaders = when {
-            probeStream(directUrl, noRefHeaders) -> noRefHeaders
-            probeStream(directUrl, refHeaders) -> refHeaders
-            else -> return emptyList()
+        run loop@{
+            for (orig in baseCandidates) {
+                val apiBase = apiBaseFor(orig)
+                val apiSep = if (apiBase.contains("?")) "&" else "?"
+                for (rt in streamRoutes) {
+                    val streamUrl = "$apiBase${apiSep}route=$rt&api_key=$encodedKey"
+                    var body = httpGetSwiftFlow(streamUrl, orig, ua)
+                    if (body == null) continue
+                    val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull() ?: continue
+                    val dataObj = runCatching { root["data"]?.jsonObject }.getOrNull() ?: root
+                    val sources = runCatching { dataObj["sources"]?.jsonArray }.getOrNull()
+                    if (sources != null && sources.isNotEmpty()) {
+                        for (el in sources) {
+                            val so = runCatching { el.jsonObject }.getOrNull() ?: continue
+                            val u = so["url"]?.jsonPrimitive?.content?.trim().orEmpty()
+                            if (!u.startsWith("http")) continue
+                            val lang = so["language"]?.jsonPrimitive?.content?.trim().orEmpty().uppercase(Locale.US)
+                            val qual = so["quality"]?.jsonPrimitive?.content?.trim().orEmpty()
+                                .takeIf { !it.equals("Unknown", true) && it.isNotBlank() }.orEmpty()
+                            val size = so["size"]?.jsonPrimitive?.content?.trim().orEmpty()
+                            streamMetaList.add(SwiftMeta(u, lang, qual, size))
+                        }
+                        if (streamMetaList.isNotEmpty()) return@loop
+                    }
+                }
+            }
         }
 
-        return listOf(
-            ExtractedStream(
-                url = directUrl,
-                isHls = isHlsUrl(directUrl),
-                headers = workingHeaders,
-                label = "BlinkFlux MP4",
-                hoster = "BlinkFlux",
-                quality = "HD",
-                language = target.lang.uppercase(Locale.US)
-            )
+        val defaultMeta = streamMetaList.firstOrNull()
+        val streamHeaders = mapOf(
+            "User-Agent" to ua,
+            "Referer" to "$origin/",
+            "Origin" to origin
         )
+
+        // 2) ONYX SwiftFlow parUnlock (player HTML -> ENCRYPTED_PAYLOAD + ENCRYPTED_IV -> POST route=unlock)
+        val playerRoute = if (isSeries) "series/${target.id}/player" else "movies/${target.id}/player"
+        for (orig in baseCandidates) {
+            val apiBase = apiBaseFor(orig)
+            val apiSep = if (apiBase.contains("?")) "&" else "?"
+            val playerUrl = if (isSeries) {
+                "$apiBase${apiSep}route=$playerRoute&season=$s&episode=$e&api_key=$encodedKey"
+            } else {
+                "$apiBase${apiSep}route=$playerRoute&api_key=$encodedKey"
+            }
+            val html = httpGet(
+                playerUrl,
+                mapOf(
+                    "Accept" to "text/html,application/xhtml+xml,*/*;q=0.8",
+                    "User-Agent" to ua,
+                    "Referer" to "$orig/"
+                )
+            ) ?: continue
+
+            val payload = blinkPayloadRe.find(html)?.groupValues?.get(1)?.replace("\\/", "/")
+            val iv = blinkIvRe.find(html)?.groupValues?.get(1)
+            var unlockedUrl: String? = null
+
+            if (!payload.isNullOrBlank() && !iv.isNullOrBlank()) {
+                val unlockUrl = "$apiBase${apiSep}route=unlock&api_key=$encodedKey"
+                val unlockBody = """{"token":"","payload":${quoteJson(payload)},"iv":${quoteJson(iv)}}"""
+                    .toRequestBody("application/json; charset=utf-8".toMediaType())
+                val unlockResp = httpPost(
+                    url = unlockUrl,
+                    body = unlockBody,
+                    headers = mapOf(
+                        "Accept" to "application/json",
+                        "Origin" to orig,
+                        "Referer" to "$orig/",
+                        "User-Agent" to ua
+                    )
+                )
+                if (!unlockResp.isNullOrBlank()) {
+                    val u = runCatching { json.parseToJsonElement(unlockResp).jsonObject["url"]?.jsonPrimitive?.content?.trim() }.getOrNull()
+                    if (!u.isNullOrBlank() && u.startsWith("http")) {
+                        unlockedUrl = u
+                    }
+                }
+            }
+
+            if (unlockedUrl == null) {
+                unlockedUrl = swiftFlowSignedMp4Re.find(html.replace("\\/", "/"))?.value?.let(::cleanUrl)
+            }
+
+            if (!unlockedUrl.isNullOrBlank() && seenUrls.add(unlockedUrl)) {
+                val lang = defaultMeta?.lang?.ifEmpty { target.lang.uppercase(Locale.US) } ?: target.lang.uppercase(Locale.US)
+                val qual = defaultMeta?.quality?.ifEmpty { "HD" } ?: "HD"
+                val sizeSuffix = defaultMeta?.size?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
+                out.add(
+                    ExtractedStream(
+                        url = unlockedUrl,
+                        isHls = isHlsUrl(unlockedUrl),
+                        headers = mapOf("User-Agent" to ua, "Referer" to "$orig/", "Origin" to orig),
+                        label = "BlinkFlux · $lang$sizeSuffix",
+                        hoster = "BlinkFlux",
+                        quality = qual,
+                        language = lang,
+                        usePlatformHttp = true
+                    )
+                )
+                break
+            }
+        }
+
+        // 3) Also unlock any /stream CDN sources via ONYX PROXYS (falzey.lol / cheksum.lol / movix.dog /api/video_proxy.php)
+        for (meta in streamMetaList) {
+            val lang = meta.lang.ifEmpty { target.lang.uppercase(Locale.US) }
+            val qual = meta.quality.ifEmpty { "HD" }
+            val sizeSuffix = meta.size.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
+
+            if (meta.url.contains("ff=", ignoreCase = true)) {
+                if (seenUrls.add(meta.url)) {
+                    out.add(
+                        ExtractedStream(
+                            url = meta.url,
+                            isHls = isHlsUrl(meta.url),
+                            headers = streamHeaders,
+                            label = "BlinkFlux · $lang$sizeSuffix",
+                            hoster = "BlinkFlux",
+                            quality = qual,
+                            language = lang,
+                            usePlatformHttp = true
+                        )
+                    )
+                }
+                continue
+            }
+
+            val parsed = meta.url.toHttpUrlOrNull()
+            if (parsed != null) {
+                val encFile = URLEncoder.encode(parsed.encodedPath, "UTF-8")
+                val encCdn = URLEncoder.encode(parsed.host, "UTF-8")
+                var resolvedViaProxy: String? = null
+                for (proxyOrigin in swiftFlowProxies) {
+                    val proxyEndpoint = "$proxyOrigin/api/video_proxy.php?file=$encFile&cdn=$encCdn"
+                    val candidate = resolveProxyLocationOrBody(proxyEndpoint, origin, ua)
+                    if (!candidate.isNullOrBlank()) {
+                        resolvedViaProxy = candidate
+                        break
+                    }
+                }
+                if (!resolvedViaProxy.isNullOrBlank() && seenUrls.add(resolvedViaProxy)) {
+                    out.add(
+                        ExtractedStream(
+                            url = resolvedViaProxy,
+                            isHls = isHlsUrl(resolvedViaProxy),
+                            headers = streamHeaders,
+                            label = if (out.isEmpty()) "BlinkFlux · $lang$sizeSuffix" else "BlinkFlux Proxy · $lang$sizeSuffix",
+                            hoster = "BlinkFlux",
+                            quality = qual,
+                            language = lang,
+                            usePlatformHttp = true
+                        )
+                    )
+                }
+            }
+        }
+
+        return out
     }
+
+    private fun httpGetSwiftFlow(url: String, origin: String, ua: String): String? {
+        val hdrs = mapOf(
+            "Accept" to "application/json",
+            "Referer" to "$origin/",
+            "Origin" to origin,
+            "User-Agent" to ua
+        )
+        for (attempt in 0..1) {
+            val res = runCatching {
+                val b = Request.Builder().url(url)
+                hdrs.forEach { (k, v) -> b.header(k, v) }
+                okHttpClient.newCall(b.build()).execute().use { resp ->
+                    if (resp.code == 429 && attempt == 0) {
+                        val waitSec = resp.header("Retry-After")?.trim()?.toLongOrNull()?.coerceIn(1L, 3L) ?: 1L
+                        return@use Pair(429, waitSec.toString())
+                    }
+                    if (!resp.isSuccessful) Pair(resp.code, "") else Pair(resp.code, resp.body?.string().orEmpty())
+                }
+            }.getOrNull() ?: return null
+            if (res.first == 429 && attempt == 0) {
+                runCatching { Thread.sleep((res.second.toLongOrNull() ?: 1L) * 1000L) }
+                continue
+            }
+            if (res.first in 200..299 && res.second.isNotBlank()) return res.second
+            return null
+        }
+        return null
+    }
+
+    private fun resolveProxyLocationOrBody(proxyUrl: String, origin: String, ua: String): String? = runCatching {
+        val req = Request.Builder()
+            .url(proxyUrl)
+            .header("User-Agent", ua)
+            .header("Referer", "$origin/")
+            .header("Origin", origin)
+            .header("Range", "bytes=0-15")
+            .build()
+        noRedirectClient.newCall(req).execute().use { resp ->
+            val loc = resp.header("Location")?.trim().orEmpty()
+            if (loc.startsWith("http") && (loc.contains("ff=", true) || loc.contains(".mp4", true) || loc.contains(".m3u8", true))) {
+                return@use loc
+            }
+            if (resp.isSuccessful) {
+                val body = resp.body?.string().orEmpty()
+                val m = swiftFlowSignedMp4Re.find(body.replace("\\/", "/"))?.value
+                if (!m.isNullOrBlank()) return@use cleanUrl(m)
+            }
+            null
+        }
+    }.getOrNull()
 
     // ==================== HOSTER EXTRACTORS (Vidmoly, Uqload, Filemoon, Voe, Dood, etc.) ====================
 

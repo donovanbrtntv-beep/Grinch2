@@ -73,6 +73,11 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -267,6 +272,8 @@ fun NativeInputField(
     isPassword: Boolean = false,
     imeAction: ImeAction = ImeAction.Done,
     onImeAction: (() -> Unit)? = null,
+    onMoveDown: (() -> Unit)? = null,
+    onMoveUp: (() -> Unit)? = null,
     isTv: Boolean = false
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -283,6 +290,14 @@ fun NativeInputField(
     Box(
         modifier = modifier
             .fillMaxWidth()
+            .onPreviewKeyEvent { ev ->
+                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when (ev.key) {
+                    Key.DirectionDown -> if (onMoveDown != null) { onMoveDown(); true } else false
+                    Key.DirectionUp -> if (onMoveUp != null) { onMoveUp(); true } else false
+                    else -> false
+                }
+            }
             .tvFocusable(
                 shape = RoundedCornerShape(10.dp),
                 focusedScale = 1.01f,
@@ -1583,7 +1598,6 @@ fun SettingsModal(
     var code by remember { mutableStateOf("") }
     var codeError by remember { mutableStateOf(false) }
 
-    var heiwa by remember(config) { mutableStateOf(config.heiwaBaseUrl) }
     var blinkUrl by remember(config) { mutableStateOf(config.blinkFluxBaseUrl) }
     var blinkKey by remember(config) { mutableStateOf(config.blinkFluxApiKey) }
     var moviez by remember(config) { mutableStateOf(config.moviezBaseUrl) }
@@ -1695,10 +1709,7 @@ fun SettingsModal(
                     Text("Déverrouiller les sources", color = GrinchColors.AccentBright, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 }
             } else {
-                Text("HeiwaStream URL", color = GrinchColors.TextSecondary, fontSize = 11.sp)
-                NativeInputField(value = heiwa, onValueChange = { heiwa = it }, placeholder = "https://heiwastream.fr", isTv = isTv)
-
-                Text("BlinkFlux API URL", color = GrinchColors.TextSecondary, fontSize = 11.sp)
+                Text("BlinkFlux / SwiftFlow API URL", color = GrinchColors.TextSecondary, fontSize = 11.sp)
                 NativeInputField(value = blinkUrl, onValueChange = { blinkUrl = it }, placeholder = "https://blinkflux.lol/api/v1/index.php", isTv = isTv)
 
                 Text("BlinkFlux Clé API", color = GrinchColors.TextSecondary, fontSize = 11.sp)
@@ -1716,7 +1727,6 @@ fun SettingsModal(
                         .tvFocusable(shape = RoundedCornerShape(10.dp), onClick = {
                             viewModel.saveStreamConfig(
                                 StreamConfig(
-                                    heiwaBaseUrl = heiwa,
                                     blinkFluxBaseUrl = blinkUrl,
                                     blinkFluxApiKey = blinkKey,
                                     moviezBaseUrl = moviez,

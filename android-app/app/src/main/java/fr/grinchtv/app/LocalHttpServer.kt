@@ -1004,7 +1004,7 @@ document.addEventListener('DOMContentLoaded',purgeInjectedAds);
             resp.use { r ->
                 val rawText = r.body?.byteStream()?.let { readBounded(it, 2 * 1024 * 1024) }?.toString(Charsets.UTF_8).orEmpty()
                 if (!r.isSuccessful || rawText.trimStart().startsWith("{")) {
-                    val errHtml = """<!doctype html><html lang="fr"><body style="margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#070907;color:#d7dfd6;font-family:system-ui,sans-serif;text-align:center;padding:24px"><div><p style="font-size:16px;margin:0 0 8px">BlinkFlux temporairement indisponible</p><p style="font-size:13px;color:#8d988c;margin:0">Réessayez dans quelques instants ou basculez sur HeiwaStream.</p></div></body></html>"""
+                    val errHtml = """<!doctype html><html lang="fr"><body style="margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#070907;color:#d7dfd6;font-family:system-ui,sans-serif;text-align:center;padding:24px"><div><p style="font-size:16px;margin:0 0 8px">BlinkFlux temporairement indisponible</p><p style="font-size:13px;color:#8d988c;margin:0">Réessayez dans quelques instants ou basculez sur Moviez ou Nyxora.</p></div></body></html>"""
                     sendBytes(output, 502, "text/html; charset=utf-8", "no-store", errHtml.toByteArray(Charsets.UTF_8))
                     return
                 }

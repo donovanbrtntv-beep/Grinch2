@@ -1,20 +1,7 @@
 package fr.grinchtv.app.ui.players
 
-import android.annotation.SuppressLint
-import android.graphics.Color as AndroidColor
 import android.net.Uri
-import android.os.Handler
-import android.os.Looper
-import android.os.Message
 import android.view.ViewGroup
-import android.webkit.CookieManager
-import android.webkit.JavascriptInterface
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
@@ -52,10 +39,8 @@ import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Replay10
-import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
@@ -75,7 +60,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -97,6 +81,7 @@ import androidx.media3.common.TrackGroup
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
@@ -113,50 +98,17 @@ import fr.grinchtv.app.ui.theme.tvFocusable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
-import java.io.ByteArrayInputStream
 import java.util.Locale
 
 private const val DESKTOP_UA =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
-private val adBlockHosts = listOf(
-    "popads", "popcash", "adsterra", "monetag", "propellerads", "hilltopads",
-    "galaksion", "rollerads", "richads", "clickadu", "exoclick", "juicyads",
-    "trafficjunky", "mgid", "outbrain", "taboola", "tsyndicate", "magsrv",
-    "al5sm", "acscdn", "googletagmanager", "doubleclick", "googlesyndication",
-    "pgo99", "autorepairworcester", "tawk.to", "histats", "yandex", "mc.yandex"
-)
-
-private val nonVideoExts = listOf(
-    ".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".ico",
-    ".css", ".js", ".woff", ".woff2", ".ttf", ".otf", ".json", ".xml", ".vtt", ".srt", ".ts"
-)
-
-private fun isAdUrl(url: String): Boolean {
-    val lower = url.lowercase(Locale.US)
-    return adBlockHosts.any { lower.contains(it) }
-}
-
-private fun isPlayableStreamUrl(url: String): Boolean {
-    if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return false
-    if (isAdUrl(url)) return false
-    val lower = url.lowercase(Locale.US)
-    val pathOnly = lower.substringBefore('?').substringBefore('#')
-    if (nonVideoExts.any { pathOnly.endsWith(it) }) return false
-    if (lower.contains("trailer") || lower.contains("teaser") || lower.contains("sample") || lower.contains("preview") || lower.contains("blank.mp4") || lower.contains("intro.mp4")) {
-        return false
-    }
-    if (pathOnly.endsWith(".m3u8") || pathOnly.endsWith(".mp4") || pathOnly.endsWith(".mkv")) return true
-    if (lower.contains(".m3u8?") || lower.contains(".mp4?") || lower.contains(".mkv?")) return true
-    if (lower.contains("/master.txt") || lower.contains("/index.m3u8") || lower.contains("/playlist.m3u8")) return true
-    return false
-}
-
-private data class SniffedStream(
+private data class ActiveNativeStream(
     val url: String,
     val headers: Map<String, String>,
     val isHls: Boolean,
-    val label: String = "Flux direct"
+    val label: String,
+    val usePlatformHttp: Boolean = false
 )
 
 private data class CinemaVideoQuality(
@@ -208,17 +160,13 @@ private fun langDisplayName(code: String?): String {
 }
 
 /**
- * Hybrid Cinema Player for Android TV & Mobile (like ONYX):
- * 1) Loads the selected embed (HeiwaStream, BlinkFlux MP4, Moviez, Nyxora) inside a hidden background WebView sniffer
- *    to capture the real `.m3u8` / `.mp4` stream URL + required headers (Referer / Origin / Cookie / User-Agent).
- * 2) Hands that stream straight to our 100% NATIVE Media3 ExoPlayer:
- *    - Zero site UI, zero ads, pure Android TV remote UX!
- *    - OK = Pause/Resume, Left/Right = -10s/+10s seek, Up/Down/Menu = HUD overlay
- *    - Native Quality, Audio & Subtitles drawers, 4-source switcher, real exact progress resume!
- * 3) Automatically falls back to the hardened WebView embed player if a host blocks extraction (or user taps "Mode Web").
+ * 100% Native Media3 ExoPlayer Cinema Player (ONYX-style):
+ * - Direct Kotlin extraction for Moviez, Nyxora & BlinkFlux / SwiftFlow (Zero WebView, zero Mode Web!)
+ * - ONYX 2-level "Sources & Flux" menu: select a provider -> browse all extracted streams for that provider.
+ * - Uses Android platform HttpURLConnection stack (Conscrypt TLS) for Cloudflare CDNs like BlinkFlux
+ *   and DoH-enabled OkHttpClient for ISP-blocked HLS hosters, with automatic transport fallback.
  */
 @OptIn(UnstableApi::class)
-@SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun CinemaPlayerScreen(
     target: PlaybackTarget,
@@ -230,19 +178,14 @@ fun CinemaPlayerScreen(
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
-    val mainHandler = remember { Handler(Looper.getMainLooper()) }
-
     val coroutineScope = rememberCoroutineScope()
 
     val orderedSources = remember {
-        listOf(PlayerSource.MOVIEZ, PlayerSource.NYXORA, PlayerSource.BLINKFLUX, PlayerSource.HEIWA)
+        listOf(PlayerSource.MOVIEZ, PlayerSource.NYXORA, PlayerSource.BLINKFLUX)
     }
 
-    // Default to MOVIEZ first (direct JSON -> master.m3u8 in ~300ms, zero Cloudflare!)
     var activeSource by remember(target.id, target.season, target.episode) { mutableStateOf(PlayerSource.MOVIEZ) }
     var userPickedSource by remember(target.id, target.season, target.episode) { mutableStateOf(false) }
-    var antiPopupEnabled by remember { mutableStateOf(true) }
-    var forceWebMode by remember(target.id, target.season, target.episode) { mutableStateOf(false) }
 
     var directExtractionDone by remember(target.id, target.season, target.episode) { mutableStateOf(false) }
     var nativeServers by remember(target.id, target.season, target.episode) { mutableStateOf<List<ExtractedStream>>(emptyList()) }
@@ -254,18 +197,13 @@ fun CinemaPlayerScreen(
     var fluxMenuOpen by remember { mutableStateOf(false) }
     var browsingSource by remember(target.id, target.season, target.episode) { mutableStateOf(PlayerSource.MOVIEZ) }
 
-    var sniffedStream by remember(target.id, target.season, target.episode) { mutableStateOf<SniffedStream?>(null) }
-    val failedStreamUrls = remember(target.id, target.season, target.episode) { mutableStateListOf<String>() }
-    var sniffingActive by remember(target.id, target.season, target.episode) { mutableStateOf(true) }
-    var snifferWebViewRef by remember { mutableStateOf<WebView?>(null) }
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
-
-    val nativeMode = !forceWebMode && sniffedStream != null
-    val showFallbackWeb = forceWebMode && activeSource == PlayerSource.HEIWA
+    var activeStream by remember(target.id, target.season, target.episode) { mutableStateOf<ActiveNativeStream?>(null) }
+    val failedStreamKeys = remember(target.id, target.season, target.episode) { mutableStateListOf<String>() }
+    var extractingActive by remember(target.id, target.season, target.episode) { mutableStateOf(true) }
 
     var overlayVisible by remember { mutableStateOf(true) }
     var interactionTick by remember { mutableIntStateOf(0) }
-    var isBuffering by remember(activeSource, nativeMode) { mutableStateOf(true) }
+    var isBuffering by remember(activeSource, activeStream?.url) { mutableStateOf(true) }
     var isPlaying by remember { mutableStateOf(false) }
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
@@ -273,30 +211,23 @@ fun CinemaPlayerScreen(
 
     var qualityDrawerOpen by remember { mutableStateOf(false) }
     var tracksDrawerOpen by remember { mutableStateOf(false) }
-    var qualityOptions by remember(sniffedStream?.url) { mutableStateOf<List<CinemaVideoQuality>>(emptyList()) }
-    var audioOptions by remember(sniffedStream?.url) { mutableStateOf<List<CinemaTrackChoice>>(emptyList()) }
-    var subtitleOptions by remember(sniffedStream?.url) { mutableStateOf<List<CinemaTrackChoice>>(emptyList()) }
-    var selectedQualityKey by remember(sniffedStream?.url) { mutableStateOf("auto") }
-    var selectedAudioKey by remember(sniffedStream?.url) { mutableStateOf("auto") }
-    var selectedSubKey by remember(sniffedStream?.url) { mutableStateOf("off") }
+    var qualityOptions by remember(activeStream?.url) { mutableStateOf<List<CinemaVideoQuality>>(emptyList()) }
+    var audioOptions by remember(activeStream?.url) { mutableStateOf<List<CinemaTrackChoice>>(emptyList()) }
+    var subtitleOptions by remember(activeStream?.url) { mutableStateOf<List<CinemaTrackChoice>>(emptyList()) }
+    var selectedQualityKey by remember(activeStream?.url) { mutableStateOf("auto") }
+    var selectedAudioKey by remember(activeStream?.url) { mutableStateOf("auto") }
+    var selectedSubKey by remember(activeStream?.url) { mutableStateOf("off") }
 
     var flashTick by remember { mutableIntStateOf(0) }
     var flashVisible by remember { mutableStateOf(false) }
     var flashLabel by remember { mutableStateOf("") }
-    var isWebPaused by remember(activeSource) { mutableStateOf(true) }
 
-    val availability = remember(target.id, target.season, target.episode) { mutableStateMapOf<PlayerSource, Boolean>() }
     val playBtnFocus = remember { FocusRequester() }
     val qualityActiveFocus = remember { FocusRequester() }
     val tracksActiveFocus = remember { FocusRequester() }
     val fluxProviderFocus = remember { FocusRequester() }
     val fluxStreamFocus = remember { FocusRequester() }
 
-    val sourceUrl = remember(activeSource, target.id, target.season, target.episode, target.lang) {
-        viewModel.buildCinemaSourceUrl(activeSource, target)
-    }
-
-    // Use DoH-enabled OkHttpClient for ExoPlayer so ISP DNS blocks can't kill HLS segments!
     val okHttpClient: OkHttpClient = StreamExtractor.okHttpClient
 
     val exoPlayer = remember {
@@ -318,7 +249,7 @@ fun CinemaPlayerScreen(
     }
 
     fun saveExactProgress(ended: Boolean = false) {
-        if (!nativeMode) return
+        if (activeStream == null) return
         val durMin = if (durationMs > 60_000L) (durationMs / 60_000L).toInt() else target.durationMinutes
         val posMin = (positionMs / 60_000L).toInt().coerceAtLeast(0)
         if (posMin > 0 || ended) {
@@ -326,119 +257,18 @@ fun CinemaPlayerScreen(
         }
     }
 
-    fun toggleWebVideoPlayPause(wv: WebView?) {
-        val targetWv = wv ?: return
-        targetWv.evaluateJavascript(
-            """(function(){
-              try{
-                var v=document.querySelector('video');
-                if(v){
-                  if(v.paused){v.play().catch(function(){});return 'playing';}
-                  else{v.pause();return 'paused';}
-                }
-                var sels='button[aria-label*="Play" i],button[aria-label*="Lire" i],button[title*="Play" i],.vds-play-button,.plyr__control--overlaid,.jw-icon-display,.jw-icon-playback,.play-btn,#play-btn,.vjs-big-play-button,[data-plyr="play"],.play-button';
-                var btn=document.querySelector(sels);
-                if(btn){btn.click();return 'playing';}
-                var f=document.querySelector('iframe');
-                if(f&&f.contentDocument){
-                  var fv=f.contentDocument.querySelector('video');
-                  if(fv){if(fv.paused){fv.play().catch(function(){});return 'playing';}else{fv.pause();return 'paused';}}
-                  var fb=f.contentDocument.querySelector(sels);
-                  if(fb){fb.click();return 'playing';}
-                }
-                return 'clicked';
-              }catch(e){return 'err';}
-            })();"""
-        ) { res ->
-            val clean = res?.trim('"').orEmpty()
-            if (clean == "paused") {
-                isWebPaused = true
-                showFlash("Pause")
-            } else if (clean == "playing" || clean == "clicked") {
-                isWebPaused = false
-                showFlash("Lecture")
-            }
-        }
-    }
-
-    fun tryAcceptSniffedStream(candidateUrl: String, reqHeaders: Map<String, String>?) {
-        if (forceWebMode || sniffedStream != null) return
-        if (!isPlayableStreamUrl(candidateUrl)) return
-        if (failedStreamUrls.contains(candidateUrl)) return
-        val lower = candidateUrl.lowercase(Locale.US)
-        val isHls = lower.contains(".m3u8") || lower.contains("playlist") || lower.contains("/master")
-        val headers = LinkedHashMap<String, String>()
-        reqHeaders?.forEach { (k, v) ->
-            if (v.isNotBlank() && (
-                    k.equals("Referer", true) ||
-                        k.equals("Origin", true) ||
-                        k.equals("User-Agent", true) ||
-                        k.equals("Authorization", true)
-                    )
-            ) {
-                headers[k] = v
-            }
-        }
-        if (!headers.containsKey("User-Agent")) headers["User-Agent"] = DESKTOP_UA
-        if (!headers.containsKey("Referer")) {
-            val baseOrigin = runCatching {
-                val u = Uri.parse(sourceUrl)
-                "${u.scheme}://${u.host}/"
-            }.getOrDefault("")
-            if (baseOrigin.isNotBlank()) headers["Referer"] = baseOrigin
-        }
-        val cookie = runCatching { CookieManager.getInstance().getCookie(candidateUrl) }.getOrNull()
-        if (!cookie.isNullOrBlank()) headers["Cookie"] = cookie
-
-        sniffedStream = SniffedStream(candidateUrl, headers, isHls, activeSource.label)
-        sniffingActive = false
-        statusText = "ExoPlayer · ${activeSource.label}"
-        val existing = sourceStreamsMap[activeSource].orEmpty()
-        if (existing.none { it.url == candidateUrl }) {
-            val captured = ExtractedStream(
-                url = candidateUrl,
-                isHls = isHls,
-                headers = headers,
-                label = "${activeSource.label} · Direct",
-                hoster = activeSource.label,
-                quality = "HD",
-                language = target.lang.uppercase(Locale.US)
-            )
-            val updated = existing + captured
-            sourceStreamsMap[activeSource] = updated
-            nativeServers = updated
-            activeServerIndex = updated.lastIndex
-        }
-        runCatching {
-            snifferWebViewRef?.stopLoading()
-            snifferWebViewRef?.loadUrl("about:blank")
-        }
-    }
-
     fun playExtractedStream(src: PlayerSource, streams: List<ExtractedStream>, index: Int) {
         val srv = streams.getOrNull(index) ?: return
         userPickedSource = true
         activeSource = src
-        failedStreamUrls.remove(srv.url)
+        failedStreamKeys.remove(srv.url)
+        failedStreamKeys.remove("${srv.url}#platform")
         nativeServers = streams
         activeServerIndex = index
         directExtractionDone = true
-        forceWebMode = false
-        sniffingActive = false
-        sniffedStream = SniffedStream(srv.url, srv.headers, srv.isHls, srv.label)
+        extractingActive = false
+        activeStream = ActiveNativeStream(srv.url, srv.headers, srv.isHls, srv.label, srv.usePlatformHttp)
         statusText = "ExoPlayer · ${srv.label}"
-        fluxMenuOpen = false
-        bumpOverlay()
-    }
-
-    fun openSourceWebMode(src: PlayerSource) {
-        userPickedSource = true
-        activeSource = src
-        sniffedStream = null
-        directExtractionDone = true
-        sniffingActive = false
-        forceWebMode = true
-        statusText = "Mode Web · ${src.label}"
         fluxMenuOpen = false
         bumpOverlay()
     }
@@ -448,14 +278,12 @@ fun CinemaPlayerScreen(
         sourceLoadingMap[src] = true
         coroutineScope.launch {
             val cfg = viewModel.currentStreamConfig()
-            val srcUrl = viewModel.buildCinemaSourceUrl(src, target)
-            val cookies = runCatching { CookieManager.getInstance().getCookie(srcUrl) }.getOrNull()
             val res = runCatching {
                 StreamExtractor.extractAllForSource(
                     source = src,
                     target = target,
                     config = cfg,
-                    cookies = cookies,
+                    cookies = null,
                     userAgent = DESKTOP_UA
                 )
             }.getOrDefault(emptyList())
@@ -464,12 +292,10 @@ fun CinemaPlayerScreen(
         }
     }
 
-    // Keep MainViewModel updated for MainActivity remote key routing
-    LaunchedEffect(nativeMode) {
-        viewModel.isCinemaNativeMode = nativeMode
+    LaunchedEffect(activeStream != null) {
+        viewModel.isCinemaNativeMode = activeStream != null
     }
 
-    // Back key closes drawers first, then closes player
     BackHandler(enabled = qualityDrawerOpen || tracksDrawerOpen || fluxMenuOpen) {
         qualityDrawerOpen = false
         tracksDrawerOpen = false
@@ -484,23 +310,18 @@ fun CinemaPlayerScreen(
         }
     }
 
-    // Parallel background prefetch for ALL 4 providers (ONYX-style instant Flux menu)
+    // Parallel background prefetch for ALL providers (ONYX-style instant Flux menu)
     LaunchedEffect(target.id, target.season, target.episode) {
         val cfg = viewModel.currentStreamConfig()
         orderedSources.forEach { src ->
-            launch {
-                availability[src] = viewModel.checkPlayerAvailability(src, target)
-            }
             sourceLoadingMap[src] = true
             launch {
-                val srcUrl = viewModel.buildCinemaSourceUrl(src, target)
-                val cookies = runCatching { CookieManager.getInstance().getCookie(srcUrl) }.getOrNull()
                 val res = runCatching {
                     StreamExtractor.extractAllForSource(
                         source = src,
                         target = target,
                         config = cfg,
-                        cookies = cookies,
+                        cookies = null,
                         userAgent = DESKTOP_UA
                     )
                 }.getOrDefault(emptyList())
@@ -510,14 +331,14 @@ fun CinemaPlayerScreen(
         }
     }
 
-    // STEP 1 (ONYX-style): Direct native Kotlin extraction via StreamExtractor (~300–800ms, ZERO WebView!)
-    LaunchedEffect(activeSource, target.id, target.season, target.episode, forceWebMode, directExtractionDone) {
-        if (forceWebMode || sniffedStream != null || directExtractionDone) return@LaunchedEffect
-        sniffingActive = true
+    // Native extraction for activeSource with auto-cascade: Moviez -> Nyxora -> BlinkFlux MP4
+    LaunchedEffect(activeSource, target.id, target.season, target.episode, directExtractionDone) {
+        if (activeStream != null || directExtractionDone) return@LaunchedEffect
+        extractingActive = true
         statusText = "Extraction directe (${activeSource.label})…"
 
         var waitedMs = 0L
-        while (sourceLoadingMap[activeSource] == true && waitedMs < 10_000L && !forceWebMode && sniffedStream == null) {
+        while (sourceLoadingMap[activeSource] == true && waitedMs < 12_000L && activeStream == null) {
             delay(120L)
             waitedMs += 120L
         }
@@ -527,13 +348,12 @@ fun CinemaPlayerScreen(
             cached
         } else {
             val cfg = viewModel.currentStreamConfig()
-            val cookies = runCatching { CookieManager.getInstance().getCookie(sourceUrl) }.getOrNull()
             val fetched = runCatching {
                 StreamExtractor.extractAllForSource(
                     source = activeSource,
                     target = target,
                     config = cfg,
-                    cookies = cookies,
+                    cookies = null,
                     userAgent = DESKTOP_UA
                 )
             }.getOrDefault(emptyList())
@@ -542,20 +362,19 @@ fun CinemaPlayerScreen(
             fetched
         }
 
-        val validIdx = allForSource.indexOfFirst { !failedStreamUrls.contains(it.url) }
-        if (validIdx >= 0 && !forceWebMode && sniffedStream == null) {
+        val validIdx = allForSource.indexOfFirst { !failedStreamKeys.contains(it.url) }
+        if (validIdx >= 0 && activeStream == null) {
             nativeServers = allForSource
             activeServerIndex = validIdx
             val first = allForSource[validIdx]
-            sniffedStream = SniffedStream(first.url, first.headers, first.isHls, first.label)
-            sniffingActive = false
+            activeStream = ActiveNativeStream(first.url, first.headers, first.isHls, first.label, first.usePlatformHttp)
+            extractingActive = false
             directExtractionDone = true
             statusText = "ExoPlayer · ${first.label}"
             return@LaunchedEffect
         }
 
-        // On initial auto-launch, cascade across ExoPlayer-native sources: Moviez -> Nyxora -> BlinkFlux
-        if (!userPickedSource && !forceWebMode) {
+        if (!userPickedSource) {
             when (activeSource) {
                 PlayerSource.MOVIEZ -> {
                     statusText = "Moviez indisponible · essai sur Nyxora…"
@@ -569,98 +388,39 @@ fun CinemaPlayerScreen(
                     directExtractionDone = false
                     return@LaunchedEffect
                 }
-                else -> {}
+                PlayerSource.BLINKFLUX -> {}
             }
         }
 
-        // Only HeiwaStream / BlinkFlux run hidden JS sniffer; Moviez & Nyxora are 100% API/ExoPlayer (no WebView)
-        if (activeSource == PlayerSource.HEIWA || activeSource == PlayerSource.BLINKFLUX) {
-            directExtractionDone = true
-            statusText = "Analyse du flux (${activeSource.label})…"
-        } else {
-            directExtractionDone = true
-            sniffingActive = false
-            forceWebMode = false
-            statusText = "Aucun flux ExoPlayer sur ${activeSource.label}"
-            overlayVisible = true
-        }
+        directExtractionDone = true
+        extractingActive = false
+        statusText = "Aucun flux ExoPlayer sur ${activeSource.label}"
+        overlayVisible = true
     }
 
-    // STEP 2 (Only for HeiwaStream / BlinkFlux when direct extraction found nothing): JS-hooked hidden WebView sniffer with 14s timeout
-    LaunchedEffect(activeSource, target.id, target.season, target.episode, forceWebMode, sniffedStream, directExtractionDone) {
-        if (forceWebMode || sniffedStream != null || !directExtractionDone) return@LaunchedEffect
-        if (activeSource != PlayerSource.HEIWA && activeSource != PlayerSource.BLINKFLUX) return@LaunchedEffect
-        sniffingActive = true
-        var elapsed = 0L
-        while (elapsed < 14_000L && sniffedStream == null && !forceWebMode) {
-            delay(1_200L)
-            elapsed += 1_200L
-            snifferWebViewRef?.evaluateJavascript(
-                """(function(){
-                  try{
-                    if(!window.__grinchHooked){
-                      window.__grinchHooked=true;
-                      var send=function(u){try{if(u&&typeof u==='string'&&u.indexOf('http')===0&&window.__GrinchSniff)window.__GrinchSniff.onStream(u);}catch(e){}};
-                      try{var of=window.fetch;if(of)window.fetch=function(i){var u=typeof i==='string'?i:(i&&i.url?i.url:'');send(u);return of.apply(this,arguments);};}catch(e){}
-                      try{var ox=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){send(String(u||''));return ox.apply(this,arguments);};}catch(e){}
-                      try{var d=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,'src');if(d&&d.set){Object.defineProperty(HTMLMediaElement.prototype,'src',{set:function(v){send(String(v||''));return d.set.call(this,v);},get:d.get});}}catch(e){}
-                      try{var sa=Element.prototype.setAttribute;Element.prototype.setAttribute=function(k,v){if(String(k).toLowerCase()==='src')send(String(v||''));return sa.apply(this,arguments);};}catch(e){}
-                    }
-                    var v=document.querySelector('video');
-                    if(v){
-                      var src=v.currentSrc||v.src||'';
-                      if(src&&src.indexOf('http')===0) return src;
-                      v.muted=true; v.play().catch(function(){});
-                    }
-                    var sels='button[aria-label*="Play" i],button[aria-label*="Lire" i],.vds-play-button,.plyr__control--overlaid,.jw-icon-display,.vjs-big-play-button,.play-btn,#play-btn,.play-button,#em-play,#em-gate-go';
-                    var b=document.querySelector(sels);
-                    if(b) b.click();
-                    var f=document.querySelector('iframe');
-                    if(f&&f.contentDocument){
-                      var fv=f.contentDocument.querySelector('video');
-                      if(fv){
-                        var fsrc=fv.currentSrc||fv.src||'';
-                        if(fsrc&&fsrc.indexOf('http')===0) return fsrc;
-                        fv.muted=true; fv.play().catch(function(){});
-                      }
-                      var fb=f.contentDocument.querySelector(sels);
-                      if(fb) fb.click();
-                    }
-                  }catch(e){}
-                  return '';
-                })();"""
-            ) { res ->
-                val found = res?.trim('"').orEmpty()
-                if (found.startsWith("http", true)) {
-                    tryAcceptSniffedStream(found, null)
-                }
-            }
-        }
-        if (sniffedStream == null && !forceWebMode) {
-            sniffingActive = false
-            if (activeSource == PlayerSource.HEIWA) {
-                forceWebMode = true
-                statusText = "Mode Web actif (flux protégé)"
-            } else {
-                forceWebMode = false
-                statusText = "Aucun flux ExoPlayer sur ${activeSource.label}"
-                overlayVisible = true
-            }
-        }
-    }
-
-    // Load captured stream straight into native Media3 ExoPlayer!
-    DisposableEffect(sniffedStream?.url, forceWebMode) {
-        val stream = sniffedStream
-        if (stream == null || forceWebMode) {
+    // Feed active stream straight into Media3 ExoPlayer (uses platform HttpURLConnection/Conscrypt when flagged or on retry)
+    DisposableEffect(activeStream?.url, activeStream?.usePlatformHttp) {
+        val stream = activeStream
+        if (stream == null) {
             exoPlayer.stop()
             return@DisposableEffect onDispose {}
         }
 
         isBuffering = true
-        val dsFactory = OkHttpDataSource.Factory(okHttpClient)
-            .setUserAgent(stream.headers["User-Agent"] ?: DESKTOP_UA)
-            .setDefaultRequestProperties(stream.headers)
+        val ua = stream.headers["User-Agent"] ?: DESKTOP_UA
+        val dsFactory: androidx.media3.datasource.HttpDataSource.Factory = if (stream.usePlatformHttp) {
+            DefaultHttpDataSource.Factory()
+                .setUserAgent(ua)
+                .setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(12_000)
+                .setReadTimeoutMs(20_000)
+                .setDefaultRequestProperties(stream.headers)
+        } else {
+            OkHttpDataSource.Factory(okHttpClient)
+                .setUserAgent(ua)
+                .setDefaultRequestProperties(stream.headers)
+        }
+
         val uri = Uri.parse(stream.url)
         val itemBuilder = MediaItem.Builder().setUri(uri)
         if (stream.isHls) {
@@ -757,34 +517,33 @@ fun CinemaPlayerScreen(
 
             override fun onPlayerError(error: PlaybackException) {
                 isBuffering = false
-                failedStreamUrls.add(stream.url)
-                // Auto-failover to next directly extracted native server before touching WebView!
-                val nextIdx = nativeServers.indexOfFirst { !failedStreamUrls.contains(it.url) }
+                // If OkHttp failed (e.g. Cloudflare TLS check), retry once with Android platform HTTP stack!
+                if (!stream.usePlatformHttp && !failedStreamKeys.contains("${stream.url}#platform")) {
+                    failedStreamKeys.add("${stream.url}#platform")
+                    activeStream = stream.copy(usePlatformHttp = true)
+                    return
+                }
+                failedStreamKeys.add(stream.url)
+                val nextIdx = nativeServers.indexOfFirst { !failedStreamKeys.contains(it.url) }
                 if (nextIdx >= 0) {
                     val next = nativeServers[nextIdx]
                     activeServerIndex = nextIdx
-                    sniffedStream = SniffedStream(next.url, next.headers, next.isHls, next.label)
+                    activeStream = ActiveNativeStream(next.url, next.headers, next.isHls, next.label, next.usePlatformHttp)
                     statusText = "Bascule auto · ${next.label}"
                     showFlash("Serveur suivant…")
                 } else if (!userPickedSource && activeSource == PlayerSource.MOVIEZ) {
-                    sniffedStream = null
+                    activeStream = null
                     directExtractionDone = false
                     activeSource = PlayerSource.NYXORA
                     showFlash("Essai sur Nyxora…")
                 } else if (!userPickedSource && activeSource == PlayerSource.NYXORA) {
-                    sniffedStream = null
+                    activeStream = null
                     directExtractionDone = false
                     activeSource = PlayerSource.BLINKFLUX
                     showFlash("Essai sur BlinkFlux…")
-                } else if (activeSource == PlayerSource.HEIWA) {
-                    sniffedStream = null
-                    sniffingActive = false
-                    forceWebMode = true
-                    statusText = "Mode Web actif (flux direct refusé)"
                 } else {
-                    sniffedStream = null
-                    sniffingActive = false
-                    forceWebMode = false
+                    activeStream = null
+                    extractingActive = false
                     statusText = "Flux indisponible sur ${activeSource.label} — changez dans Flux"
                     showFlash("Flux indisponible")
                     overlayVisible = true
@@ -814,8 +573,8 @@ fun CinemaPlayerScreen(
     }
 
     // Track real position/duration while native ExoPlayer is playing
-    LaunchedEffect(nativeMode) {
-        if (!nativeMode) return@LaunchedEffect
+    LaunchedEffect(activeStream != null) {
+        if (activeStream == null) return@LaunchedEffect
         var tick = 0
         while (true) {
             positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
@@ -826,18 +585,6 @@ fun CinemaPlayerScreen(
         }
     }
 
-    // Fallback progress tracker in WebView mode
-    LaunchedEffect(target.id, target.season, target.episode, nativeMode) {
-        if (nativeMode) return@LaunchedEffect
-        var elapsedMinutes = target.progressMinutes ?: 0
-        while (true) {
-            delay(60_000L)
-            elapsedMinutes += 1
-            viewModel.updatePlaybackProgress(target, elapsedMinutes, target.durationMinutes, ended = false)
-        }
-    }
-
-    // Handle TV remote HUD toggle
     LaunchedEffect(overlayToggleSignal) {
         if (overlayToggleSignal > 0 && !qualityDrawerOpen && !tracksDrawerOpen && !fluxMenuOpen) {
             overlayVisible = !overlayVisible
@@ -846,27 +593,21 @@ fun CinemaPlayerScreen(
         }
     }
 
-    // Handle TV remote OK / Play-Pause when watching
     LaunchedEffect(playPauseSignal) {
-        if (playPauseSignal > 0) {
-            if (nativeMode) {
-                if (exoPlayer.isPlaying) {
-                    exoPlayer.pause()
-                    saveExactProgress()
-                    showFlash("Pause")
-                } else {
-                    exoPlayer.play()
-                    showFlash("Lecture")
-                }
+        if (playPauseSignal > 0 && activeStream != null) {
+            if (exoPlayer.isPlaying) {
+                exoPlayer.pause()
+                saveExactProgress()
+                showFlash("Pause")
             } else {
-                toggleWebVideoPlayPause(webViewRef)
+                exoPlayer.play()
+                showFlash("Lecture")
             }
         }
     }
 
-    // Handle TV remote Left/Right -10s / +10s seek in native ExoPlayer mode
     LaunchedEffect(seekSignal) {
-        if (seekSignal > 0 && nativeMode && seekDeltaMs != 0L) {
+        if (seekSignal > 0 && activeStream != null && seekDeltaMs != 0L) {
             val targetPos = (exoPlayer.currentPosition + seekDeltaMs).coerceIn(0L, exoPlayer.duration.coerceAtLeast(Long.MAX_VALUE))
             exoPlayer.seekTo(targetPos)
             positionMs = targetPos
@@ -874,7 +615,6 @@ fun CinemaPlayerScreen(
         }
     }
 
-    // Brief centered indicator flash
     LaunchedEffect(flashTick) {
         if (flashTick > 0) {
             flashVisible = true
@@ -883,8 +623,7 @@ fun CinemaPlayerScreen(
         }
     }
 
-    // Sync overlay visibility with MainActivity + auto-focus Play button / active drawer item
-    LaunchedEffect(overlayVisible, qualityDrawerOpen, tracksDrawerOpen, fluxMenuOpen, nativeMode, showFallbackWeb) {
+    LaunchedEffect(overlayVisible, qualityDrawerOpen, tracksDrawerOpen, fluxMenuOpen) {
         viewModel.isCinemaOverlayVisible = overlayVisible || qualityDrawerOpen || tracksDrawerOpen || fluxMenuOpen
         delay(90L)
         when {
@@ -895,37 +634,20 @@ fun CinemaPlayerScreen(
         }
     }
 
-    // Auto-hide HUD after 5s
     LaunchedEffect(overlayVisible, interactionTick, qualityDrawerOpen, tracksDrawerOpen, fluxMenuOpen) {
         if (overlayVisible && !qualityDrawerOpen && !tracksDrawerOpen && !fluxMenuOpen) {
             delay(5000L)
             overlayVisible = false
             viewModel.isCinemaOverlayVisible = false
-            if (!nativeMode && showFallbackWeb) {
-                webViewRef?.requestFocus()
-            }
         }
     }
 
-    // Clean disposal
     DisposableEffect(Unit) {
         onDispose {
             saveExactProgress()
             viewModel.isCinemaOverlayVisible = true
             viewModel.isCinemaNativeMode = false
             runCatching { exoPlayer.release() }
-            runCatching {
-                snifferWebViewRef?.stopLoading()
-                snifferWebViewRef?.loadUrl("about:blank")
-                snifferWebViewRef?.destroy()
-            }
-            runCatching {
-                webViewRef?.stopLoading()
-                webViewRef?.loadUrl("about:blank")
-                webViewRef?.destroy()
-            }
-            snifferWebViewRef = null
-            webViewRef = null
         }
     }
 
@@ -934,82 +656,8 @@ fun CinemaPlayerScreen(
             .fillMaxSize()
             .background(Color.Black)
     ) {
-        // 1) Hidden 1×1 background WebView sniffer (only mounted for HeiwaStream / BlinkFlux when direct extraction found nothing)
-        if (!forceWebMode && sniffedStream == null && directExtractionDone && sniffingActive && (activeSource == PlayerSource.HEIWA || activeSource == PlayerSource.BLINKFLUX)) {
-            AndroidView(
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        isFocusable = false
-                        isFocusableInTouchMode = false
-                        descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                        settings.apply {
-                            javaScriptEnabled = true
-                            domStorageEnabled = true
-                            databaseEnabled = true
-                            mediaPlaybackRequiresUserGesture = false
-                            setSupportMultipleWindows(false)
-                            javaScriptCanOpenWindowsAutomatically = false
-                            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                            userAgentString = DESKTOP_UA
-                        }
-                        CookieManager.getInstance().setAcceptCookie(true)
-                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                        addJavascriptInterface(
-                            object {
-                                @JavascriptInterface
-                                fun onStream(url: String?) {
-                                    val u = url.orEmpty()
-                                    if (isPlayableStreamUrl(u)) {
-                                        mainHandler.post { tryAcceptSniffedStream(u, null) }
-                                    }
-                                }
-                            },
-                            "__GrinchSniff"
-                        )
-                        webChromeClient = object : WebChromeClient() {
-                            override fun onCreateWindow(v: WebView?, isDialog: Boolean, isUserGesture: Boolean, msg: Message?): Boolean = false
-                        }
-                        webViewClient = object : WebViewClient() {
-                            override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-                                val reqUrl = request?.url?.toString().orEmpty()
-                                if (isAdUrl(reqUrl)) {
-                                    return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
-                                }
-                                if (isPlayableStreamUrl(reqUrl)) {
-                                    val hdrs = request?.requestHeaders
-                                    mainHandler.post { tryAcceptSniffedStream(reqUrl, hdrs) }
-                                }
-                                return super.shouldInterceptRequest(view, request)
-                            }
-
-                            override fun onLoadResource(view: WebView?, url: String?) {
-                                super.onLoadResource(view, url)
-                                val u = url.orEmpty()
-                                if (isPlayableStreamUrl(u)) {
-                                    mainHandler.post { tryAcceptSniffedStream(u, null) }
-                                }
-                            }
-                        }
-                        tag = sourceUrl
-                        snifferWebViewRef = this
-                        loadUrl(sourceUrl)
-                    }
-                },
-                update = { wv ->
-                    if (wv.tag != sourceUrl) {
-                        wv.tag = sourceUrl
-                        wv.stopLoading()
-                        wv.loadUrl(sourceUrl)
-                    }
-                },
-                modifier = Modifier
-                    .size(1.dp)
-                    .alpha(0f)
-            )
-        }
-
-        // 2) Active Video Surface: NATIVE ExoPlayer (preferred!) OR hardened WebView fallback
-        if (nativeMode) {
+        // 1) Pure Native Media3 ExoPlayer surface
+        if (activeStream != null) {
             AndroidView(
                 factory = { ctx ->
                     PlayerView(ctx).apply {
@@ -1031,95 +679,8 @@ fun CinemaPlayerScreen(
                 },
                 modifier = Modifier.fillMaxSize()
             )
-        } else if (showFallbackWeb) {
-            AndroidView(
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        setBackgroundColor(AndroidColor.BLACK)
-                        keepScreenOn = true
-                        isFocusable = true
-                        isFocusableInTouchMode = true
-                        layoutParams = FrameLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT
-                        )
-                        settings.apply {
-                            javaScriptEnabled = true
-                            domStorageEnabled = true
-                            databaseEnabled = true
-                            mediaPlaybackRequiresUserGesture = false
-                            setSupportMultipleWindows(false)
-                            javaScriptCanOpenWindowsAutomatically = false
-                            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                            useWideViewPort = true
-                            loadWithOverviewMode = true
-                            allowFileAccess = false
-                            allowContentAccess = false
-                            userAgentString = DESKTOP_UA
-                        }
-                        CookieManager.getInstance().setAcceptCookie(true)
-                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                        webChromeClient = object : WebChromeClient() {
-                            override fun onCreateWindow(v: WebView?, isDialog: Boolean, isUserGesture: Boolean, msg: Message?): Boolean = false
-                        }
-                        webViewClient = object : WebViewClient() {
-                            override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-                                val reqUrl = request?.url?.toString().orEmpty()
-                                if (antiPopupEnabled && reqUrl.isNotEmpty() && isAdUrl(reqUrl)) {
-                                    return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
-                                }
-                                return super.shouldInterceptRequest(view, request)
-                            }
 
-                            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                                val reqUrl = request?.url?.toString().orEmpty()
-                                if (reqUrl.isEmpty()) return false
-                                val lower = reqUrl.lowercase(Locale.US)
-                                if (lower.startsWith("intent:") || lower.startsWith("market:") || lower.startsWith("tg:") || lower.startsWith("mailto:")) return true
-                                if (antiPopupEnabled && isAdUrl(reqUrl)) return true
-                                return false
-                            }
-
-                            override fun onPageFinished(view: WebView?, url: String?) {
-                                super.onPageFinished(view, url)
-                                view?.evaluateJavascript(
-                                    """(function(){
-                                      try{
-                                        if($antiPopupEnabled){
-                                          window.open=function(){return null;};
-                                          window.alert=function(){};
-                                          window.confirm=function(){return true;};
-                                        }
-                                        if(!document.getElementById('__grinchFocusStyle')){
-                                          var st=document.createElement('style');
-                                          st.id='__grinchFocusStyle';
-                                          st.textContent='button:focus,a:focus,.vds-play-button:focus,.plyr__control--overlaid:focus,.vjs-big-play-button:focus,.play-btn:focus,#play-btn:focus{outline:3px solid #ffffff !important;box-shadow:0 0 0 5px rgba(0,0,0,0.88) !important;border-radius:8px;}';
-                                          (document.head||document.documentElement).appendChild(st);
-                                        }
-                                      }catch(e){}
-                                    })();""",
-                                    null
-                                )
-                            }
-                        }
-                        tag = sourceUrl
-                        webViewRef = this
-                        loadUrl(sourceUrl)
-                    }
-                },
-                update = { wv ->
-                    if (wv.tag != sourceUrl) {
-                        wv.tag = sourceUrl
-                        wv.stopLoading()
-                        wv.loadUrl(sourceUrl)
-                    }
-                },
-                modifier = Modifier.fillMaxSize()
-            )
-        }
-
-        // Touch-only tap layer to wake/hide HUD in native mode (does NOT steal D-pad focus!)
-        if (nativeMode) {
+            // Touch-only tap layer to wake/hide HUD
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1133,20 +694,10 @@ fun CinemaPlayerScreen(
                         }
                     }
             )
-        } else if (showFallbackWeb && !overlayVisible) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .height(64.dp)
-                    .pointerInput(Unit) {
-                        detectTapGestures { bumpOverlay() }
-                    }
-            )
         }
 
-        // Loading / Sniffing / Buffering indicator
-        if ((sniffingActive && !forceWebMode) || (nativeMode && isBuffering)) {
+        // Loading / Buffering indicator
+        if (extractingActive || (activeStream != null && isBuffering)) {
             Column(
                 modifier = Modifier.align(Alignment.Center),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -1163,7 +714,7 @@ fun CinemaPlayerScreen(
                         modifier = Modifier.size(36.dp)
                     )
                 }
-                if (sniffingActive && !forceWebMode) {
+                if (extractingActive) {
                     Text(
                         text = statusText,
                         color = Color.White,
@@ -1178,8 +729,8 @@ fun CinemaPlayerScreen(
             }
         }
 
-        // Clean empty-state notice when a native-only provider has no working ExoPlayer stream
-        if (!nativeMode && !showFallbackWeb && !sniffingActive && !fluxMenuOpen) {
+        // Empty state when provider has no ExoPlayer stream
+        if (activeStream == null && !extractingActive && !fluxMenuOpen) {
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -1205,7 +756,7 @@ fun CinemaPlayerScreen(
             }
         }
 
-        // Brief centered feedback flash (Play/Pause / -10s / +10s)
+        // Centered Play/Pause/Seek feedback flash
         AnimatedVisibility(
             visible = flashVisible,
             enter = fadeIn(),
@@ -1225,7 +776,7 @@ fun CinemaPlayerScreen(
             }
         }
 
-        // 3) 100% Native TV-friendly HUD Overlay (wrapped in focusGroup so D-pad stays cleanly inside!)
+        // 2) 100% Native TV-friendly HUD Overlay
         AnimatedVisibility(
             visible = overlayVisible,
             enter = fadeIn(),
@@ -1242,12 +793,12 @@ fun CinemaPlayerScreen(
                                 Color.Black.copy(alpha = 0.85f),
                                 Color.Transparent,
                                 Color.Transparent,
-                                if (nativeMode) Color.Black.copy(alpha = 0.90f) else Color.Transparent
+                                Color.Black.copy(alpha = 0.90f)
                             )
                         )
                     )
             ) {
-                // Top bar: Back, Play/Pause, Source switcher, Web/Native mode toggle, Title
+                // Top bar: Back, Play/Pause, Flux Menu, Title
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopStart)
@@ -1275,14 +826,13 @@ fun CinemaPlayerScreen(
                         Text("Retour", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
                     }
 
-                    // Primary Play/Pause button (universal crisp white+black halo + auto-focused!)
                     Row(
                         modifier = Modifier
                             .focusRequester(playBtnFocus)
                             .tvFocusable(
                                 shape = RoundedCornerShape(9.dp),
                                 onClick = {
-                                    if (nativeMode) {
+                                    if (activeStream != null) {
                                         if (exoPlayer.isPlaying) {
                                             exoPlayer.pause()
                                             saveExactProgress()
@@ -1290,11 +840,10 @@ fun CinemaPlayerScreen(
                                             exoPlayer.play()
                                         }
                                         bumpOverlay()
-                                    } else if (showFallbackWeb) {
-                                        toggleWebVideoPlayPause(webViewRef)
-                                        viewModel.isCinemaOverlayVisible = false
-                                        overlayVisible = false
-                                        webViewRef?.requestFocus()
+                                    } else {
+                                        browsingSource = activeSource
+                                        fluxMenuOpen = true
+                                        bumpOverlay()
                                     }
                                 }
                             )
@@ -1303,7 +852,7 @@ fun CinemaPlayerScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        val pausedState = if (nativeMode) !isPlaying else isWebPaused
+                        val pausedState = !isPlaying
                         Icon(
                             imageVector = if (pausedState) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
                             contentDescription = if (pausedState) "Lire" else "Pause",
@@ -1318,54 +867,7 @@ fun CinemaPlayerScreen(
                         )
                     }
 
-                    // Mode toggle: Lecteur natif (ExoPlayer) <-> Mode Web (only exposed for HeiwaStream)
-                    if (activeSource == PlayerSource.HEIWA) {
-                        Row(
-                            modifier = Modifier
-                                .tvFocusable(
-                                    shape = RoundedCornerShape(9.dp),
-                                    unfocusedBorderColor = if (nativeMode) GrinchColors.AccentBright else GrinchColors.BorderLight,
-                                    onClick = {
-                                        if (forceWebMode) {
-                                            failedStreamUrls.clear()
-                                            nativeServers = emptyList()
-                                            activeServerIndex = 0
-                                            directExtractionDone = false
-                                            sniffedStream = null
-                                            forceWebMode = false
-                                            sniffingActive = true
-                                        } else {
-                                            forceWebMode = true
-                                            sniffingActive = false
-                                            statusText = "Mode Web actif"
-                                        }
-                                        bumpOverlay()
-                                    }
-                                )
-                                .background(
-                                    if (nativeMode) GrinchColors.AccentSoft else Color(0xD90E130E),
-                                    RoundedCornerShape(9.dp)
-                                )
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Icon(
-                                if (nativeMode) Icons.Rounded.Shield else Icons.Rounded.Public,
-                                contentDescription = null,
-                                tint = if (nativeMode) GrinchColors.AccentBright else Color.White,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = if (nativeMode) "Natif" else "Mode Web",
-                                color = if (nativeMode) GrinchColors.AccentBright else Color.White,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 12.sp
-                            )
-                        }
-                    }
-
-                    // ONYX-style unified Flux selector button (opens Sources -> All streams per source)
+                    // ONYX-style unified Flux selector button
                     val activeFluxCount = sourceStreamsMap[activeSource]?.size ?: 0
                     val totalFluxCount = orderedSources.sumOf { sourceStreamsMap[it]?.size ?: 0 }
                     Row(
@@ -1411,6 +913,7 @@ fun CinemaPlayerScreen(
                         }
                         Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = GrinchColors.TextSecondary, modifier = Modifier.size(16.dp))
                     }
+
                     Spacer(Modifier.weight(1f))
 
                     Column(horizontalAlignment = Alignment.End) {
@@ -1431,8 +934,8 @@ fun CinemaPlayerScreen(
                     }
                 }
 
-                // Bottom Native ExoPlayer Transport Bar (Timeline, -10s/+10s, Quality, Audio/Subtitles)
-                if (nativeMode) {
+                // Bottom Native ExoPlayer Transport Bar
+                if (activeStream != null) {
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
@@ -1534,7 +1037,7 @@ fun CinemaPlayerScreen(
             }
         }
 
-        // Right-side Quality Selector Drawer (native ExoPlayer)
+        // Right-side Quality Selector Drawer
         if (qualityDrawerOpen) {
             Box(
                 modifier = Modifier
@@ -1632,7 +1135,7 @@ fun CinemaPlayerScreen(
             }
         }
 
-        // Right-side Audio & Subtitles Drawer (native ExoPlayer)
+        // Right-side Audio & Subtitles Drawer
         if (tracksDrawerOpen) {
             Box(
                 modifier = Modifier
@@ -1768,7 +1271,7 @@ fun CinemaPlayerScreen(
             }
         }
 
-        // ONYX-style 2-level Flux Menu: Providers (Moviez, Nyxora, BlinkFlux MP4, HeiwaStream) -> All streams of selected provider
+        // ONYX-style 2-level Flux Menu: Moviez, Nyxora, BlinkFlux MP4 -> All streams of selected provider
         if (fluxMenuOpen) {
             BoxWithConstraints(
                 modifier = Modifier
@@ -1794,7 +1297,6 @@ fun CinemaPlayerScreen(
                         .padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    // Header
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1816,7 +1318,7 @@ fun CinemaPlayerScreen(
                             Column {
                                 Text("Sources & Flux", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp)
                                 Text(
-                                    "Sélectionnez un fournisseur (ex. Moviez) pour voir tous ses flux",
+                                    "Sélectionnez un fournisseur (Moviez, Nyxora, BlinkFlux MP4) pour voir tous ses flux",
                                     color = GrinchColors.TextSecondary,
                                     fontSize = 11.sp,
                                     maxLines = 1,
@@ -1834,14 +1336,12 @@ fun CinemaPlayerScreen(
                     }
 
                     if (isWide) {
-                        // Wide / Android TV: 2 columns side by side (Left = Providers, Right = Provider's streams)
                         Row(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            // Left pane: Providers list
                             Column(
                                 modifier = Modifier
                                     .width(240.dp)
@@ -1861,7 +1361,6 @@ fun CinemaPlayerScreen(
                                         val subLabel = when {
                                             srcLoading -> "Analyse en cours…"
                                             srcStreams.isNotEmpty() -> "${srcStreams.size} flux ExoPlayer"
-                                            src == PlayerSource.HEIWA -> if (availability[src] == true) "Lecteur Web prêt" else "Mode Web"
                                             else -> "Aucun flux direct"
                                         }
                                         Row(
@@ -1922,7 +1421,6 @@ fun CinemaPlayerScreen(
                                 }
                             }
 
-                            // Vertical divider
                             Box(
                                 modifier = Modifier
                                     .width(1.dp)
@@ -1930,7 +1428,6 @@ fun CinemaPlayerScreen(
                                     .background(GrinchColors.Border)
                             )
 
-                            // Right pane: All streams of selected provider
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
@@ -1996,8 +1493,8 @@ fun CinemaPlayerScreen(
 
                                     items(streamsForBrowsing.indices.toList(), key = { "${browsingSource.name}-$it-${streamsForBrowsing[it].url}" }) { idx ->
                                         val srv = streamsForBrowsing[idx]
-                                        val isActiveStream = !forceWebMode && activeSource == browsingSource && sniffedStream?.url == srv.url
-                                        val isFocusTarget = isActiveStream || (idx == 0 && streamsForBrowsing.none { !forceWebMode && activeSource == browsingSource && sniffedStream?.url == it.url })
+                                        val isActiveStream = activeSource == browsingSource && activeStream?.url == srv.url
+                                        val isFocusTarget = isActiveStream || (idx == 0 && streamsForBrowsing.none { activeSource == browsingSource && activeStream?.url == it.url })
                                         val meta = listOfNotNull(
                                             if (srv.isHls) "HLS · ExoPlayer" else "MP4 · ExoPlayer",
                                             srv.quality.takeIf { it.isNotBlank() },
@@ -2047,96 +1544,47 @@ fun CinemaPlayerScreen(
                                     if (!isBrowsingLoading && streamsForBrowsing.isEmpty()) {
                                         item {
                                             Text(
-                                                text = if (browsingSource == PlayerSource.HEIWA) {
-                                                    "Aucun flux direct ExoPlayer extrait pour HeiwaStream (protection site). Utilisez le lecteur Web ci-dessous :"
-                                                } else {
-                                                    "Aucun flux ExoPlayer disponible sur ${browsingSource.label} pour ce titre."
-                                                },
+                                                text = "Aucun flux ExoPlayer disponible sur ${browsingSource.label} pour ce titre.",
                                                 color = GrinchColors.TextMuted,
                                                 fontSize = 11.sp,
                                                 modifier = Modifier.padding(vertical = 4.dp)
                                             )
                                         }
                                     }
-
-                                    // Web fallback ONLY for HeiwaStream (Moviez, Nyxora & BlinkFlux MP4 stay 100% ExoPlayer)
-                                    if (browsingSource == PlayerSource.HEIWA) {
-                                        item(key = "web-${browsingSource.name}") {
-                                            val isWebActive = forceWebMode && activeSource == browsingSource
-                                            val attachFocus = streamsForBrowsing.isEmpty()
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .then(if (attachFocus) Modifier.focusRequester(fluxStreamFocus) else Modifier)
-                                                    .tvFocusable(
-                                                        shape = RoundedCornerShape(10.dp),
-                                                        focusedScale = 1.02f,
-                                                        unfocusedBorderColor = if (isWebActive) GrinchColors.AccentBright else GrinchColors.BorderLight,
-                                                        onClick = { openSourceWebMode(browsingSource) }
-                                                    )
-                                                    .background(
-                                                        if (isWebActive) GrinchColors.AccentSoft else GrinchColors.SurfaceElevated,
-                                                        RoundedCornerShape(10.dp)
-                                                    )
-                                                    .padding(horizontal = 13.dp, vertical = 11.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                            ) {
-                                                Icon(Icons.Rounded.Public, contentDescription = null, tint = GrinchColors.AccentBright, modifier = Modifier.size(18.dp))
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = "Ouvrir ${browsingSource.label} en Mode Web",
-                                                        color = Color.White,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        fontSize = 13.sp
-                                                    )
-                                                    Text("Lecteur intégré du site (si flux protégé)", color = GrinchColors.TextMuted, fontSize = 10.sp)
-                                                }
-                                                if (isWebActive) {
-                                                    Icon(Icons.Rounded.Check, contentDescription = null, tint = GrinchColors.AccentBright, modifier = Modifier.size(18.dp))
-                                                }
-                                            }
-                                        }
-                                    }
                                 }
                             }
                         }
                     } else {
-                        // Narrow mobile: 2x2 provider grid at top + selected provider's streams below
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            orderedSources.chunked(2).forEach { pair ->
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    pair.forEach { src ->
-                                        val isSelected = src == browsingSource
-                                        val count = sourceStreamsMap[src]?.size ?: 0
-                                        Row(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .then(if (isSelected) Modifier.focusRequester(fluxProviderFocus) else Modifier)
-                                                .tvFocusable(
-                                                    shape = RoundedCornerShape(9.dp),
-                                                    unfocusedBorderColor = if (isSelected) GrinchColors.AccentBright else GrinchColors.Border,
-                                                    onClick = { browsingSource = src }
-                                                )
-                                                .background(if (isSelected) GrinchColors.AccentSoft else GrinchColors.SurfaceElevated, RoundedCornerShape(9.dp))
-                                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Text(
-                                                text = src.label,
-                                                color = if (isSelected) GrinchColors.AccentBright else Color.White,
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 12.sp,
-                                                maxLines = 1
-                                            )
-                                            Text(
-                                                text = if (sourceLoadingMap[src] == true) "…" else if (count > 0) "$count" else if (src == PlayerSource.HEIWA) "Web" else "0",
-                                                color = GrinchColors.TextMuted,
-                                                fontSize = 10.sp
-                                            )
-                                        }
-                                    }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            orderedSources.forEach { src ->
+                                val isSelected = src == browsingSource
+                                val count = sourceStreamsMap[src]?.size ?: 0
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .then(if (isSelected) Modifier.focusRequester(fluxProviderFocus) else Modifier)
+                                        .tvFocusable(
+                                            shape = RoundedCornerShape(9.dp),
+                                            unfocusedBorderColor = if (isSelected) GrinchColors.AccentBright else GrinchColors.Border,
+                                            onClick = { browsingSource = src }
+                                        )
+                                        .background(if (isSelected) GrinchColors.AccentSoft else GrinchColors.SurfaceElevated, RoundedCornerShape(9.dp))
+                                        .padding(horizontal = 9.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = src.label.substringBefore(' '),
+                                        color = if (isSelected) GrinchColors.AccentBright else Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp,
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        text = if (sourceLoadingMap[src] == true) "…" else "$count",
+                                        color = GrinchColors.TextMuted,
+                                        fontSize = 10.sp
+                                    )
                                 }
                             }
                         }
@@ -2159,7 +1607,7 @@ fun CinemaPlayerScreen(
                             }
                             items(streamsForBrowsing.indices.toList(), key = { "m-${browsingSource.name}-$it-${streamsForBrowsing[it].url}" }) { idx ->
                                 val srv = streamsForBrowsing[idx]
-                                val isActiveStream = !forceWebMode && activeSource == browsingSource && sniffedStream?.url == srv.url
+                                val isActiveStream = activeSource == browsingSource && activeStream?.url == srv.url
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -2184,7 +1632,7 @@ fun CinemaPlayerScreen(
                                     if (isActiveStream) Icon(Icons.Rounded.Check, contentDescription = null, tint = GrinchColors.AccentBright, modifier = Modifier.size(18.dp))
                                 }
                             }
-                            if (!isBrowsingLoading && streamsForBrowsing.isEmpty() && browsingSource != PlayerSource.HEIWA) {
+                            if (!isBrowsingLoading && streamsForBrowsing.isEmpty()) {
                                 item {
                                     Text(
                                         text = "Aucun flux ExoPlayer disponible sur ${browsingSource.label}.",
@@ -2192,28 +1640,6 @@ fun CinemaPlayerScreen(
                                         fontSize = 11.sp,
                                         modifier = Modifier.padding(8.dp)
                                     )
-                                }
-                            }
-                            if (browsingSource == PlayerSource.HEIWA) {
-                                item(key = "m-web-${browsingSource.name}") {
-                                    val isWebActive = forceWebMode && activeSource == browsingSource
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .tvFocusable(
-                                                shape = RoundedCornerShape(9.dp),
-                                                unfocusedBorderColor = if (isWebActive) GrinchColors.AccentBright else GrinchColors.BorderLight,
-                                                onClick = { openSourceWebMode(browsingSource) }
-                                            )
-                                            .background(if (isWebActive) GrinchColors.AccentSoft else GrinchColors.SurfaceElevated, RoundedCornerShape(9.dp))
-                                            .padding(11.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Icon(Icons.Rounded.Public, contentDescription = null, tint = GrinchColors.AccentBright, modifier = Modifier.size(17.dp))
-                                        Text("Ouvrir ${browsingSource.label} en Mode Web", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                                        if (isWebActive) Icon(Icons.Rounded.Check, contentDescription = null, tint = GrinchColors.AccentBright, modifier = Modifier.size(18.dp))
-                                    }
                                 }
                             }
                         }

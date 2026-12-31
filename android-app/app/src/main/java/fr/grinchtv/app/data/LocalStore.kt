@@ -38,7 +38,6 @@ class LocalStore(context: Context) {
         val loaded = readJson("stream_config", StreamConfig())
         val fallbackKey = fr.grinchtv.app.BuildConfig.BLINKFLUX_API_KEY.trim().ifEmpty { DEFAULT_BLINKFLUX_API_KEY }
         return loaded.copy(
-            heiwaBaseUrl = loaded.heiwaBaseUrl.trim().trimEnd('/').ifEmpty { DEFAULT_HEIWA_BASE_URL },
             blinkFluxBaseUrl = loaded.blinkFluxBaseUrl.trim().trimEnd('/').ifEmpty { DEFAULT_BLINKFLUX_BASE_URL },
             blinkFluxApiKey = loaded.blinkFluxApiKey.trim().ifEmpty { fallbackKey },
             moviezBaseUrl = loaded.moviezBaseUrl.trim().trimEnd('/').ifEmpty { DEFAULT_MOVIEZ_BASE_URL },

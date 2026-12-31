@@ -12,10 +12,9 @@ enum class AppTab(val label: String) {
 }
 
 enum class PlayerSource(val label: String) {
-    HEIWA("HeiwaStream"),
-    BLINKFLUX("BlinkFlux MP4"),
     MOVIEZ("Moviez"),
-    NYXORA("Nyxora")
+    NYXORA("Nyxora"),
+    BLINKFLUX("BlinkFlux MP4")
 }
 
 @Serializable
@@ -418,14 +417,6 @@ data class MovieCamHdEstimate(
     val tooltip: String = ""
 )
 
-data class HeiwaAvailabilityInfo(
-    val available: Boolean,
-    val hauteQualite: Boolean? = null,
-    val qualityStatus: String? = null,
-    val hdLanguages: List<String> = emptyList(),
-    val camLanguages: List<String> = emptyList()
-)
-
 data class PlaybackTarget(
     val id: Int,
     val type: String,
@@ -452,14 +443,12 @@ data class SessionState(
 
 @Serializable
 data class StreamConfig(
-    val heiwaBaseUrl: String = DEFAULT_HEIWA_BASE_URL,
     val blinkFluxBaseUrl: String = DEFAULT_BLINKFLUX_BASE_URL,
     val blinkFluxApiKey: String = DEFAULT_BLINKFLUX_API_KEY,
     val moviezBaseUrl: String = DEFAULT_MOVIEZ_BASE_URL,
     val nyxoraBaseUrl: String = DEFAULT_NYXORA_BASE_URL
 )
 
-const val DEFAULT_HEIWA_BASE_URL = "https://heiwastream.fr"
 const val DEFAULT_BLINKFLUX_BASE_URL = "https://blinkflux.lol/api/v1/index.php"
 const val DEFAULT_BLINKFLUX_API_KEY = "ff_5ae9661d6220e612a00645cb2889d6da5231504cbb68cc32214030b1a783e8e3"
 const val DEFAULT_MOVIEZ_BASE_URL = "https://api.moviez.ac"

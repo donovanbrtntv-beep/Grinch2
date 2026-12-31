@@ -16,8 +16,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.itemsIndexed as lazyRowItemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -26,9 +27,20 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -39,6 +51,8 @@ import fr.grinchtv.app.ui.components.FilterChipItem
 import fr.grinchtv.app.ui.components.MediaPosterCard
 import fr.grinchtv.app.ui.theme.GrinchColors
 import fr.grinchtv.app.ui.theme.tvFocusable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private val SORT_OPTIONS = listOf(
     "popularity.desc" to "Populaires",
@@ -50,7 +64,8 @@ private val SORT_OPTIONS = listOf(
 fun CatalogScreen(
     tab: AppTab,
     viewModel: MainViewModel,
-    isWide: Boolean
+    isWide: Boolean,
+    primaryFocus: FocusRequester? = null
 ) {
     val stateFlow = when (tab) {
         AppTab.MOVIES -> viewModel.moviesCatalog
@@ -58,10 +73,33 @@ fun CatalogScreen(
         else -> viewModel.animesCatalog
     }
     val state by stateFlow.collectAsState()
+    val focusManager = LocalFocusManager.current
+    val coroutineScope = rememberCoroutineScope()
+    val gridState = rememberLazyGridState()
+
+    val providerFocus = remember(primaryFocus) { primaryFocus ?: FocusRequester() }
+    val genreFocus = remember { FocusRequester() }
+    val firstCardFocus = remember { FocusRequester() }
 
     LaunchedEffect(tab) {
         if (state.items.isEmpty() && !state.loading) {
             viewModel.loadCatalog(tab, reset = true)
+        }
+    }
+
+    val moveToFirstCard: () -> Boolean = {
+        if (state.items.isNotEmpty()) {
+            val focused = runCatching { firstCardFocus.requestFocus(); true }.getOrDefault(false)
+            if (!focused) {
+                coroutineScope.launch {
+                    runCatching { gridState.scrollToItem(0) }
+                    delay(40L)
+                    runCatching { firstCardFocus.requestFocus() }
+                }
+            }
+            true
+        } else {
+            focusManager.moveFocus(FocusDirection.Down)
         }
     }
 
@@ -102,6 +140,14 @@ fun CatalogScreen(
                     FilterChipItem(
                         label = sortLabel,
                         selected = state.sortBy == sortKey,
+                        modifier = Modifier.onPreviewKeyEvent { ev ->
+                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionDown) {
+                                runCatching { providerFocus.requestFocus(); true }
+                                    .getOrElse { moveToFirstCard() }
+                            } else {
+                                false
+                            }
+                        },
                         onClick = { viewModel.updateCatalogFilter(tab, sortBy = sortKey) }
                     )
                 }
@@ -117,13 +163,37 @@ fun CatalogScreen(
                 FilterChipItem(
                     label = "Toutes plateformes",
                     selected = state.selectedProviderId == null,
+                    modifier = Modifier
+                        .focusRequester(providerFocus)
+                        .onPreviewKeyEvent { ev ->
+                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionDown) {
+                                if (state.genres.isNotEmpty()) {
+                                    runCatching { genreFocus.requestFocus(); true }.getOrElse { moveToFirstCard() }
+                                } else {
+                                    moveToFirstCard()
+                                }
+                            } else {
+                                false
+                            }
+                        },
                     onClick = { viewModel.updateCatalogFilter(tab, providerId = null, updateProvider = true) }
                 )
             }
-            items(STREAMING_PROVIDERS, key = { it.id }) { p ->
+            lazyRowItemsIndexed(STREAMING_PROVIDERS, key = { _, p -> p.id }) { _, p ->
                 FilterChipItem(
                     label = p.name,
                     selected = state.selectedProviderId == p.id,
+                    modifier = Modifier.onPreviewKeyEvent { ev ->
+                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionDown) {
+                            if (state.genres.isNotEmpty()) {
+                                runCatching { genreFocus.requestFocus(); true }.getOrElse { moveToFirstCard() }
+                            } else {
+                                moveToFirstCard()
+                            }
+                        } else {
+                            false
+                        }
+                    },
                     dotColor = Color(p.colorHex),
                     onClick = {
                         viewModel.updateCatalogFilter(
@@ -146,13 +216,31 @@ fun CatalogScreen(
                     FilterChipItem(
                         label = "Tous les genres",
                         selected = state.selectedGenreId == null,
+                        modifier = Modifier
+                            .focusRequester(genreFocus)
+                            .onPreviewKeyEvent { ev ->
+                                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                when (ev.key) {
+                                    Key.DirectionDown -> moveToFirstCard()
+                                    Key.DirectionUp -> runCatching { providerFocus.requestFocus(); true }.getOrDefault(false)
+                                    else -> false
+                                }
+                            },
                         onClick = { viewModel.updateCatalogFilter(tab, genreId = null, updateGenre = true) }
                     )
                 }
-                items(state.genres, key = { it.id }) { g ->
+                lazyRowItemsIndexed(state.genres, key = { _, g -> g.id }) { _, g ->
                     FilterChipItem(
                         label = g.name,
                         selected = state.selectedGenreId == g.id,
+                        modifier = Modifier.onPreviewKeyEvent { ev ->
+                            if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                            when (ev.key) {
+                                Key.DirectionDown -> moveToFirstCard()
+                                Key.DirectionUp -> runCatching { providerFocus.requestFocus(); true }.getOrDefault(false)
+                                else -> false
+                            }
+                        },
                         onClick = {
                             viewModel.updateCatalogFilter(
                                 tab,
@@ -191,16 +279,32 @@ fun CatalogScreen(
             }
             else -> {
                 LazyVerticalGrid(
+                    state = gridState,
                     columns = GridCells.Adaptive(if (isWide) 150.dp else 118.dp),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    items(state.items, key = { "${mediaType}-${it.id}" }) { m ->
+                    itemsIndexed(state.items, key = { _, m -> "${mediaType}-${m.id}" }) { index, m ->
                         MediaPosterCard(
                             media = m,
                             width = null,
+                            modifier = Modifier
+                                .then(if (index == 0) Modifier.focusRequester(firstCardFocus) else Modifier)
+                                .onPreviewKeyEvent { ev ->
+                                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionUp) {
+                                        val info = gridState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
+                                        if (gridState.firstVisibleItemIndex == 0 && info != null && info.row == 0) {
+                                            val target = if (state.genres.isNotEmpty()) genreFocus else providerFocus
+                                            runCatching { target.requestFocus(); true }.getOrDefault(false)
+                                        } else {
+                                            false
+                                        }
+                                    } else {
+                                        false
+                                    }
+                                },
                             onClick = { viewModel.openDetail(mediaType, m.id) }
                         )
                     }
