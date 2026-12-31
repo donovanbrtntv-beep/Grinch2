@@ -8,6 +8,7 @@ import android.os.Looper
 import android.os.Message
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -24,9 +25,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -37,19 +38,22 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Subtitles
@@ -67,6 +71,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -98,8 +103,10 @@ import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import fr.grinchtv.app.data.ExtractedStream
 import fr.grinchtv.app.data.PlaybackTarget
 import fr.grinchtv.app.data.PlayerSource
+import fr.grinchtv.app.data.StreamExtractor
 import fr.grinchtv.app.ui.MainViewModel
 import fr.grinchtv.app.ui.theme.GrinchColors
 import fr.grinchtv.app.ui.theme.tvFocusable
@@ -108,7 +115,6 @@ import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import java.io.ByteArrayInputStream
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 
 private const val DESKTOP_UA =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -149,7 +155,8 @@ private fun isPlayableStreamUrl(url: String): Boolean {
 private data class SniffedStream(
     val url: String,
     val headers: Map<String, String>,
-    val isHls: Boolean
+    val isHls: Boolean,
+    val label: String = "Flux direct"
 )
 
 private data class CinemaVideoQuality(
@@ -225,18 +232,36 @@ fun CinemaPlayerScreen(
     val context = LocalContext.current
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
-    var activeSource by remember(target.id, target.season, target.episode) { mutableStateOf(PlayerSource.HEIWA) }
-    var antiPopupEnabled by remember { mutableStateOf(true) }
-    var forceWebMode by remember(target.id, target.season, target.episode, activeSource) { mutableStateOf(false) }
+    val coroutineScope = rememberCoroutineScope()
 
-    var sniffedStream by remember(target.id, target.season, target.episode, activeSource) { mutableStateOf<SniffedStream?>(null) }
-    val failedStreamUrls = remember(target.id, target.season, target.episode, activeSource) { mutableStateListOf<String>() }
-    var sniffingActive by remember(target.id, target.season, target.episode, activeSource) { mutableStateOf(true) }
+    val orderedSources = remember {
+        listOf(PlayerSource.MOVIEZ, PlayerSource.NYXORA, PlayerSource.BLINKFLUX, PlayerSource.HEIWA)
+    }
+
+    // Default to MOVIEZ first (direct JSON -> master.m3u8 in ~300ms, zero Cloudflare!)
+    var activeSource by remember(target.id, target.season, target.episode) { mutableStateOf(PlayerSource.MOVIEZ) }
+    var userPickedSource by remember(target.id, target.season, target.episode) { mutableStateOf(false) }
+    var antiPopupEnabled by remember { mutableStateOf(true) }
+    var forceWebMode by remember(target.id, target.season, target.episode) { mutableStateOf(false) }
+
+    var directExtractionDone by remember(target.id, target.season, target.episode) { mutableStateOf(false) }
+    var nativeServers by remember(target.id, target.season, target.episode) { mutableStateOf<List<ExtractedStream>>(emptyList()) }
+    var activeServerIndex by remember(target.id, target.season, target.episode) { mutableIntStateOf(0) }
+
+    // ONYX-style Flux menu state & parallel cached streams per provider
+    val sourceStreamsMap = remember(target.id, target.season, target.episode) { mutableStateMapOf<PlayerSource, List<ExtractedStream>>() }
+    val sourceLoadingMap = remember(target.id, target.season, target.episode) { mutableStateMapOf<PlayerSource, Boolean>() }
+    var fluxMenuOpen by remember { mutableStateOf(false) }
+    var browsingSource by remember(target.id, target.season, target.episode) { mutableStateOf(PlayerSource.MOVIEZ) }
+
+    var sniffedStream by remember(target.id, target.season, target.episode) { mutableStateOf<SniffedStream?>(null) }
+    val failedStreamUrls = remember(target.id, target.season, target.episode) { mutableStateListOf<String>() }
+    var sniffingActive by remember(target.id, target.season, target.episode) { mutableStateOf(true) }
     var snifferWebViewRef by remember { mutableStateOf<WebView?>(null) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
     val nativeMode = !forceWebMode && sniffedStream != null
-    val showFallbackWeb = forceWebMode
+    val showFallbackWeb = forceWebMode && activeSource == PlayerSource.HEIWA
 
     var overlayVisible by remember { mutableStateOf(true) }
     var interactionTick by remember { mutableIntStateOf(0) }
@@ -244,7 +269,7 @@ fun CinemaPlayerScreen(
     var isPlaying by remember { mutableStateOf(false) }
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
-    var statusText by remember(target.id, target.season, target.episode, activeSource) { mutableStateOf("Extraction du flux natif…") }
+    var statusText by remember(target.id, target.season, target.episode) { mutableStateOf("Extraction directe du flux…") }
 
     var qualityDrawerOpen by remember { mutableStateOf(false) }
     var tracksDrawerOpen by remember { mutableStateOf(false) }
@@ -264,19 +289,15 @@ fun CinemaPlayerScreen(
     val playBtnFocus = remember { FocusRequester() }
     val qualityActiveFocus = remember { FocusRequester() }
     val tracksActiveFocus = remember { FocusRequester() }
+    val fluxProviderFocus = remember { FocusRequester() }
+    val fluxStreamFocus = remember { FocusRequester() }
 
     val sourceUrl = remember(activeSource, target.id, target.season, target.episode, target.lang) {
         viewModel.buildCinemaSourceUrl(activeSource, target)
     }
 
-    val okHttpClient = remember {
-        OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .build()
-    }
+    // Use DoH-enabled OkHttpClient for ExoPlayer so ISP DNS blocks can't kill HLS segments!
+    val okHttpClient: OkHttpClient = StreamExtractor.okHttpClient
 
     val exoPlayer = remember {
         ExoPlayer.Builder(context).build().apply {
@@ -369,12 +390,77 @@ fun CinemaPlayerScreen(
         val cookie = runCatching { CookieManager.getInstance().getCookie(candidateUrl) }.getOrNull()
         if (!cookie.isNullOrBlank()) headers["Cookie"] = cookie
 
-        sniffedStream = SniffedStream(candidateUrl, headers, isHls)
+        sniffedStream = SniffedStream(candidateUrl, headers, isHls, activeSource.label)
         sniffingActive = false
-        statusText = "Lecteur natif actif"
+        statusText = "ExoPlayer · ${activeSource.label}"
+        val existing = sourceStreamsMap[activeSource].orEmpty()
+        if (existing.none { it.url == candidateUrl }) {
+            val captured = ExtractedStream(
+                url = candidateUrl,
+                isHls = isHls,
+                headers = headers,
+                label = "${activeSource.label} · Direct",
+                hoster = activeSource.label,
+                quality = "HD",
+                language = target.lang.uppercase(Locale.US)
+            )
+            val updated = existing + captured
+            sourceStreamsMap[activeSource] = updated
+            nativeServers = updated
+            activeServerIndex = updated.lastIndex
+        }
         runCatching {
             snifferWebViewRef?.stopLoading()
             snifferWebViewRef?.loadUrl("about:blank")
+        }
+    }
+
+    fun playExtractedStream(src: PlayerSource, streams: List<ExtractedStream>, index: Int) {
+        val srv = streams.getOrNull(index) ?: return
+        userPickedSource = true
+        activeSource = src
+        failedStreamUrls.remove(srv.url)
+        nativeServers = streams
+        activeServerIndex = index
+        directExtractionDone = true
+        forceWebMode = false
+        sniffingActive = false
+        sniffedStream = SniffedStream(srv.url, srv.headers, srv.isHls, srv.label)
+        statusText = "ExoPlayer · ${srv.label}"
+        fluxMenuOpen = false
+        bumpOverlay()
+    }
+
+    fun openSourceWebMode(src: PlayerSource) {
+        userPickedSource = true
+        activeSource = src
+        sniffedStream = null
+        directExtractionDone = true
+        sniffingActive = false
+        forceWebMode = true
+        statusText = "Mode Web · ${src.label}"
+        fluxMenuOpen = false
+        bumpOverlay()
+    }
+
+    fun refreshSourceStreams(src: PlayerSource) {
+        if (sourceLoadingMap[src] == true) return
+        sourceLoadingMap[src] = true
+        coroutineScope.launch {
+            val cfg = viewModel.currentStreamConfig()
+            val srcUrl = viewModel.buildCinemaSourceUrl(src, target)
+            val cookies = runCatching { CookieManager.getInstance().getCookie(srcUrl) }.getOrNull()
+            val res = runCatching {
+                StreamExtractor.extractAllForSource(
+                    source = src,
+                    target = target,
+                    config = cfg,
+                    cookies = cookies,
+                    userAgent = DESKTOP_UA
+                )
+            }.getOrDefault(emptyList())
+            sourceStreamsMap[src] = res
+            sourceLoadingMap[src] = false
         }
     }
 
@@ -384,41 +470,149 @@ fun CinemaPlayerScreen(
     }
 
     // Back key closes drawers first, then closes player
-    BackHandler(enabled = qualityDrawerOpen || tracksDrawerOpen) {
+    BackHandler(enabled = qualityDrawerOpen || tracksDrawerOpen || fluxMenuOpen) {
         qualityDrawerOpen = false
         tracksDrawerOpen = false
+        fluxMenuOpen = false
         interactionTick++
     }
 
-    // Background source availability probe
+    LaunchedEffect(fluxMenuOpen) {
+        if (fluxMenuOpen) {
+            delay(80L)
+            runCatching { fluxProviderFocus.requestFocus() }
+        }
+    }
+
+    // Parallel background prefetch for ALL 4 providers (ONYX-style instant Flux menu)
     LaunchedEffect(target.id, target.season, target.episode) {
-        PlayerSource.entries.forEach { src ->
+        val cfg = viewModel.currentStreamConfig()
+        orderedSources.forEach { src ->
             launch {
                 availability[src] = viewModel.checkPlayerAvailability(src, target)
+            }
+            sourceLoadingMap[src] = true
+            launch {
+                val srcUrl = viewModel.buildCinemaSourceUrl(src, target)
+                val cookies = runCatching { CookieManager.getInstance().getCookie(srcUrl) }.getOrNull()
+                val res = runCatching {
+                    StreamExtractor.extractAllForSource(
+                        source = src,
+                        target = target,
+                        config = cfg,
+                        cookies = cookies,
+                        userAgent = DESKTOP_UA
+                    )
+                }.getOrDefault(emptyList())
+                sourceStreamsMap[src] = res
+                sourceLoadingMap[src] = false
             }
         }
     }
 
-    // Automatic timeout fallback to WebView if hidden sniffer finds no direct stream within 12s
-    LaunchedEffect(activeSource, target.id, target.season, target.episode, forceWebMode, sniffedStream) {
-        if (forceWebMode || sniffedStream != null) return@LaunchedEffect
+    // STEP 1 (ONYX-style): Direct native Kotlin extraction via StreamExtractor (~300–800ms, ZERO WebView!)
+    LaunchedEffect(activeSource, target.id, target.season, target.episode, forceWebMode, directExtractionDone) {
+        if (forceWebMode || sniffedStream != null || directExtractionDone) return@LaunchedEffect
         sniffingActive = true
-        statusText = "Recherche du flux natif (${activeSource.label})…"
-        // Periodically auto-click Play inside hidden sniffer so embeds emit their .m3u8/.mp4
+        statusText = "Extraction directe (${activeSource.label})…"
+
+        var waitedMs = 0L
+        while (sourceLoadingMap[activeSource] == true && waitedMs < 10_000L && !forceWebMode && sniffedStream == null) {
+            delay(120L)
+            waitedMs += 120L
+        }
+
+        val cached = sourceStreamsMap[activeSource]
+        val allForSource = if (cached != null) {
+            cached
+        } else {
+            val cfg = viewModel.currentStreamConfig()
+            val cookies = runCatching { CookieManager.getInstance().getCookie(sourceUrl) }.getOrNull()
+            val fetched = runCatching {
+                StreamExtractor.extractAllForSource(
+                    source = activeSource,
+                    target = target,
+                    config = cfg,
+                    cookies = cookies,
+                    userAgent = DESKTOP_UA
+                )
+            }.getOrDefault(emptyList())
+            sourceStreamsMap[activeSource] = fetched
+            sourceLoadingMap[activeSource] = false
+            fetched
+        }
+
+        val validIdx = allForSource.indexOfFirst { !failedStreamUrls.contains(it.url) }
+        if (validIdx >= 0 && !forceWebMode && sniffedStream == null) {
+            nativeServers = allForSource
+            activeServerIndex = validIdx
+            val first = allForSource[validIdx]
+            sniffedStream = SniffedStream(first.url, first.headers, first.isHls, first.label)
+            sniffingActive = false
+            directExtractionDone = true
+            statusText = "ExoPlayer · ${first.label}"
+            return@LaunchedEffect
+        }
+
+        // On initial auto-launch, cascade across ExoPlayer-native sources: Moviez -> Nyxora -> BlinkFlux
+        if (!userPickedSource && !forceWebMode) {
+            when (activeSource) {
+                PlayerSource.MOVIEZ -> {
+                    statusText = "Moviez indisponible · essai sur Nyxora…"
+                    activeSource = PlayerSource.NYXORA
+                    directExtractionDone = false
+                    return@LaunchedEffect
+                }
+                PlayerSource.NYXORA -> {
+                    statusText = "Nyxora indisponible · essai sur BlinkFlux MP4…"
+                    activeSource = PlayerSource.BLINKFLUX
+                    directExtractionDone = false
+                    return@LaunchedEffect
+                }
+                else -> {}
+            }
+        }
+
+        // Only HeiwaStream / BlinkFlux run hidden JS sniffer; Moviez & Nyxora are 100% API/ExoPlayer (no WebView)
+        if (activeSource == PlayerSource.HEIWA || activeSource == PlayerSource.BLINKFLUX) {
+            directExtractionDone = true
+            statusText = "Analyse du flux (${activeSource.label})…"
+        } else {
+            directExtractionDone = true
+            sniffingActive = false
+            forceWebMode = false
+            statusText = "Aucun flux ExoPlayer sur ${activeSource.label}"
+            overlayVisible = true
+        }
+    }
+
+    // STEP 2 (Only for HeiwaStream / BlinkFlux when direct extraction found nothing): JS-hooked hidden WebView sniffer with 14s timeout
+    LaunchedEffect(activeSource, target.id, target.season, target.episode, forceWebMode, sniffedStream, directExtractionDone) {
+        if (forceWebMode || sniffedStream != null || !directExtractionDone) return@LaunchedEffect
+        if (activeSource != PlayerSource.HEIWA && activeSource != PlayerSource.BLINKFLUX) return@LaunchedEffect
+        sniffingActive = true
         var elapsed = 0L
-        while (elapsed < 12_000L && sniffedStream == null && !forceWebMode) {
-            delay(1_400L)
-            elapsed += 1_400L
+        while (elapsed < 14_000L && sniffedStream == null && !forceWebMode) {
+            delay(1_200L)
+            elapsed += 1_200L
             snifferWebViewRef?.evaluateJavascript(
                 """(function(){
                   try{
+                    if(!window.__grinchHooked){
+                      window.__grinchHooked=true;
+                      var send=function(u){try{if(u&&typeof u==='string'&&u.indexOf('http')===0&&window.__GrinchSniff)window.__GrinchSniff.onStream(u);}catch(e){}};
+                      try{var of=window.fetch;if(of)window.fetch=function(i){var u=typeof i==='string'?i:(i&&i.url?i.url:'');send(u);return of.apply(this,arguments);};}catch(e){}
+                      try{var ox=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){send(String(u||''));return ox.apply(this,arguments);};}catch(e){}
+                      try{var d=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,'src');if(d&&d.set){Object.defineProperty(HTMLMediaElement.prototype,'src',{set:function(v){send(String(v||''));return d.set.call(this,v);},get:d.get});}}catch(e){}
+                      try{var sa=Element.prototype.setAttribute;Element.prototype.setAttribute=function(k,v){if(String(k).toLowerCase()==='src')send(String(v||''));return sa.apply(this,arguments);};}catch(e){}
+                    }
                     var v=document.querySelector('video');
                     if(v){
                       var src=v.currentSrc||v.src||'';
                       if(src&&src.indexOf('http')===0) return src;
                       v.muted=true; v.play().catch(function(){});
                     }
-                    var sels='button[aria-label*="Play" i],button[aria-label*="Lire" i],.vds-play-button,.plyr__control--overlaid,.jw-icon-display,.vjs-big-play-button,.play-btn,#play-btn,.play-button';
+                    var sels='button[aria-label*="Play" i],button[aria-label*="Lire" i],.vds-play-button,.plyr__control--overlaid,.jw-icon-display,.vjs-big-play-button,.play-btn,#play-btn,.play-button,#em-play,#em-gate-go';
                     var b=document.querySelector(sels);
                     if(b) b.click();
                     var f=document.querySelector('iframe');
@@ -444,8 +638,14 @@ fun CinemaPlayerScreen(
         }
         if (sniffedStream == null && !forceWebMode) {
             sniffingActive = false
-            forceWebMode = true
-            statusText = "Mode Web actif (flux protégé)"
+            if (activeSource == PlayerSource.HEIWA) {
+                forceWebMode = true
+                statusText = "Mode Web actif (flux protégé)"
+            } else {
+                forceWebMode = false
+                statusText = "Aucun flux ExoPlayer sur ${activeSource.label}"
+                overlayVisible = true
+            }
         }
     }
 
@@ -479,7 +679,7 @@ fun CinemaPlayerScreen(
                     Player.STATE_READY -> {
                         isBuffering = false
                         durationMs = exoPlayer.duration.coerceAtLeast(0L)
-                        statusText = "Lecteur natif actif"
+                        statusText = "ExoPlayer · ${stream.label}"
                     }
                     Player.STATE_ENDED -> {
                         isBuffering = false
@@ -557,12 +757,38 @@ fun CinemaPlayerScreen(
 
             override fun onPlayerError(error: PlaybackException) {
                 isBuffering = false
-                // Mark this sniffed URL as failed & fall back cleanly to WebView mode so playback always works!
                 failedStreamUrls.add(stream.url)
-                sniffedStream = null
-                sniffingActive = false
-                forceWebMode = true
-                statusText = "Mode Web actif (flux direct refusé)"
+                // Auto-failover to next directly extracted native server before touching WebView!
+                val nextIdx = nativeServers.indexOfFirst { !failedStreamUrls.contains(it.url) }
+                if (nextIdx >= 0) {
+                    val next = nativeServers[nextIdx]
+                    activeServerIndex = nextIdx
+                    sniffedStream = SniffedStream(next.url, next.headers, next.isHls, next.label)
+                    statusText = "Bascule auto · ${next.label}"
+                    showFlash("Serveur suivant…")
+                } else if (!userPickedSource && activeSource == PlayerSource.MOVIEZ) {
+                    sniffedStream = null
+                    directExtractionDone = false
+                    activeSource = PlayerSource.NYXORA
+                    showFlash("Essai sur Nyxora…")
+                } else if (!userPickedSource && activeSource == PlayerSource.NYXORA) {
+                    sniffedStream = null
+                    directExtractionDone = false
+                    activeSource = PlayerSource.BLINKFLUX
+                    showFlash("Essai sur BlinkFlux…")
+                } else if (activeSource == PlayerSource.HEIWA) {
+                    sniffedStream = null
+                    sniffingActive = false
+                    forceWebMode = true
+                    statusText = "Mode Web actif (flux direct refusé)"
+                } else {
+                    sniffedStream = null
+                    sniffingActive = false
+                    forceWebMode = false
+                    statusText = "Flux indisponible sur ${activeSource.label} — changez dans Flux"
+                    showFlash("Flux indisponible")
+                    overlayVisible = true
+                }
             }
         }
 
@@ -613,7 +839,7 @@ fun CinemaPlayerScreen(
 
     // Handle TV remote HUD toggle
     LaunchedEffect(overlayToggleSignal) {
-        if (overlayToggleSignal > 0 && !qualityDrawerOpen && !tracksDrawerOpen) {
+        if (overlayToggleSignal > 0 && !qualityDrawerOpen && !tracksDrawerOpen && !fluxMenuOpen) {
             overlayVisible = !overlayVisible
             viewModel.isCinemaOverlayVisible = overlayVisible
             if (overlayVisible) interactionTick++
@@ -658,10 +884,11 @@ fun CinemaPlayerScreen(
     }
 
     // Sync overlay visibility with MainActivity + auto-focus Play button / active drawer item
-    LaunchedEffect(overlayVisible, qualityDrawerOpen, tracksDrawerOpen, nativeMode, showFallbackWeb) {
-        viewModel.isCinemaOverlayVisible = overlayVisible || qualityDrawerOpen || tracksDrawerOpen
+    LaunchedEffect(overlayVisible, qualityDrawerOpen, tracksDrawerOpen, fluxMenuOpen, nativeMode, showFallbackWeb) {
+        viewModel.isCinemaOverlayVisible = overlayVisible || qualityDrawerOpen || tracksDrawerOpen || fluxMenuOpen
         delay(90L)
         when {
+            fluxMenuOpen -> runCatching { fluxProviderFocus.requestFocus() }
             qualityDrawerOpen -> runCatching { qualityActiveFocus.requestFocus() }
             tracksDrawerOpen -> runCatching { tracksActiveFocus.requestFocus() }
             overlayVisible -> runCatching { playBtnFocus.requestFocus() }
@@ -669,8 +896,8 @@ fun CinemaPlayerScreen(
     }
 
     // Auto-hide HUD after 5s
-    LaunchedEffect(overlayVisible, interactionTick, qualityDrawerOpen, tracksDrawerOpen) {
-        if (overlayVisible && !qualityDrawerOpen && !tracksDrawerOpen) {
+    LaunchedEffect(overlayVisible, interactionTick, qualityDrawerOpen, tracksDrawerOpen, fluxMenuOpen) {
+        if (overlayVisible && !qualityDrawerOpen && !tracksDrawerOpen && !fluxMenuOpen) {
             delay(5000L)
             overlayVisible = false
             viewModel.isCinemaOverlayVisible = false
@@ -707,8 +934,8 @@ fun CinemaPlayerScreen(
             .fillMaxSize()
             .background(Color.Black)
     ) {
-        // 1) Hidden 1×1 background WebView sniffer (captures real .m3u8 / .mp4 stream URL + headers for native ExoPlayer!)
-        if (!forceWebMode && sniffedStream == null) {
+        // 1) Hidden 1×1 background WebView sniffer (only mounted for HeiwaStream / BlinkFlux when direct extraction found nothing)
+        if (!forceWebMode && sniffedStream == null && directExtractionDone && sniffingActive && (activeSource == PlayerSource.HEIWA || activeSource == PlayerSource.BLINKFLUX)) {
             AndroidView(
                 factory = { ctx ->
                     WebView(ctx).apply {
@@ -727,6 +954,18 @@ fun CinemaPlayerScreen(
                         }
                         CookieManager.getInstance().setAcceptCookie(true)
                         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                        addJavascriptInterface(
+                            object {
+                                @JavascriptInterface
+                                fun onStream(url: String?) {
+                                    val u = url.orEmpty()
+                                    if (isPlayableStreamUrl(u)) {
+                                        mainHandler.post { tryAcceptSniffedStream(u, null) }
+                                    }
+                                }
+                            },
+                            "__GrinchSniff"
+                        )
                         webChromeClient = object : WebChromeClient() {
                             override fun onCreateWindow(v: WebView?, isDialog: Boolean, isUserGesture: Boolean, msg: Message?): Boolean = false
                         }
@@ -884,9 +1123,9 @@ fun CinemaPlayerScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(qualityDrawerOpen, tracksDrawerOpen) {
+                    .pointerInput(qualityDrawerOpen, tracksDrawerOpen, fluxMenuOpen) {
                         detectTapGestures {
-                            if (!qualityDrawerOpen && !tracksDrawerOpen) {
+                            if (!qualityDrawerOpen && !tracksDrawerOpen && !fluxMenuOpen) {
                                 overlayVisible = !overlayVisible
                                 viewModel.isCinemaOverlayVisible = overlayVisible
                                 if (overlayVisible) interactionTick++
@@ -936,6 +1175,33 @@ fun CinemaPlayerScreen(
                             .padding(horizontal = 14.dp, vertical = 7.dp)
                     )
                 }
+            }
+        }
+
+        // Clean empty-state notice when a native-only provider has no working ExoPlayer stream
+        if (!nativeMode && !showFallbackWeb && !sniffingActive && !fluxMenuOpen) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 24.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xD90E130E))
+                    .border(1.dp, GrinchColors.BorderLight, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 22.dp, vertical = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = statusText,
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Ouvrez le menu Flux pour choisir un autre fournisseur ou serveur",
+                    color = GrinchColors.TextSecondary,
+                    fontSize = 12.sp
+                )
             }
         }
 
@@ -1052,99 +1318,100 @@ fun CinemaPlayerScreen(
                         )
                     }
 
-                    // Mode toggle: Lecteur natif (ExoPlayer) <-> Mode Web
+                    // Mode toggle: Lecteur natif (ExoPlayer) <-> Mode Web (only exposed for HeiwaStream)
+                    if (activeSource == PlayerSource.HEIWA) {
+                        Row(
+                            modifier = Modifier
+                                .tvFocusable(
+                                    shape = RoundedCornerShape(9.dp),
+                                    unfocusedBorderColor = if (nativeMode) GrinchColors.AccentBright else GrinchColors.BorderLight,
+                                    onClick = {
+                                        if (forceWebMode) {
+                                            failedStreamUrls.clear()
+                                            nativeServers = emptyList()
+                                            activeServerIndex = 0
+                                            directExtractionDone = false
+                                            sniffedStream = null
+                                            forceWebMode = false
+                                            sniffingActive = true
+                                        } else {
+                                            forceWebMode = true
+                                            sniffingActive = false
+                                            statusText = "Mode Web actif"
+                                        }
+                                        bumpOverlay()
+                                    }
+                                )
+                                .background(
+                                    if (nativeMode) GrinchColors.AccentSoft else Color(0xD90E130E),
+                                    RoundedCornerShape(9.dp)
+                                )
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                if (nativeMode) Icons.Rounded.Shield else Icons.Rounded.Public,
+                                contentDescription = null,
+                                tint = if (nativeMode) GrinchColors.AccentBright else Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = if (nativeMode) "Natif" else "Mode Web",
+                                color = if (nativeMode) GrinchColors.AccentBright else Color.White,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+
+                    // ONYX-style unified Flux selector button (opens Sources -> All streams per source)
+                    val activeFluxCount = sourceStreamsMap[activeSource]?.size ?: 0
+                    val totalFluxCount = orderedSources.sumOf { sourceStreamsMap[it]?.size ?: 0 }
                     Row(
                         modifier = Modifier
                             .tvFocusable(
                                 shape = RoundedCornerShape(9.dp),
-                                unfocusedBorderColor = if (nativeMode) GrinchColors.AccentBright else GrinchColors.BorderLight,
+                                unfocusedBorderColor = GrinchColors.AccentBright,
                                 onClick = {
-                                    if (forceWebMode) {
-                                        failedStreamUrls.clear()
-                                        sniffedStream = null
-                                        forceWebMode = false
-                                        sniffingActive = true
-                                    } else {
-                                        forceWebMode = true
-                                        sniffingActive = false
-                                        statusText = "Mode Web actif"
-                                    }
+                                    browsingSource = activeSource
+                                    fluxMenuOpen = true
+                                    qualityDrawerOpen = false
+                                    tracksDrawerOpen = false
                                     bumpOverlay()
                                 }
                             )
-                            .background(
-                                if (nativeMode) GrinchColors.AccentSoft else Color(0xD90E130E),
-                                RoundedCornerShape(9.dp)
-                            )
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                            .background(Color(0xD90E130E), RoundedCornerShape(9.dp))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
-                        Icon(
-                            if (nativeMode) Icons.Rounded.Shield else Icons.Rounded.Public,
-                            contentDescription = null,
-                            tint = if (nativeMode) GrinchColors.AccentBright else Color.White,
-                            modifier = Modifier.size(16.dp)
-                        )
+                        Icon(Icons.Rounded.Dns, contentDescription = null, tint = GrinchColors.AccentBright, modifier = Modifier.size(16.dp))
                         Text(
-                            text = if (nativeMode) "Natif" else "Mode Web",
-                            color = if (nativeMode) GrinchColors.AccentBright else Color.White,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 12.sp
+                            text = "Flux · ${activeSource.label}",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            maxLines = 1
                         )
-                    }
-
-                    // 4 Sources selector pills
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        PlayerSource.entries.forEach { src ->
-                            val selected = src == activeSource
-                            val isAvail = availability[src] == true
-                            Row(
+                        if (activeFluxCount > 0 || totalFluxCount > 0) {
+                            Box(
                                 modifier = Modifier
-                                    .tvFocusable(
-                                        shape = RoundedCornerShape(8.dp),
-                                        unfocusedBorderColor = if (selected) GrinchColors.AccentBright else GrinchColors.BorderLight,
-                                        onClick = {
-                                            activeSource = src
-                                            failedStreamUrls.clear()
-                                            sniffedStream = null
-                                            forceWebMode = false
-                                            sniffingActive = true
-                                            bumpOverlay()
-                                        }
-                                    )
-                                    .background(
-                                        if (selected) GrinchColors.Accent else Color(0xD90E130E),
-                                        RoundedCornerShape(8.dp)
-                                    )
-                                    .padding(horizontal = 11.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(GrinchColors.AccentSoft)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
                             ) {
-                                if (isAvail) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(7.dp)
-                                            .clip(CircleShape)
-                                            .background(if (selected) GrinchColors.OnAccent else GrinchColors.AccentBright)
-                                    )
-                                }
                                 Text(
-                                    text = src.label,
-                                    color = if (selected) GrinchColors.OnAccent else Color.White,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    fontSize = 12.sp,
-                                    maxLines = 1
+                                    text = if (activeFluxCount > 0) "$activeFluxCount" else "$totalFluxCount disp.",
+                                    color = GrinchColors.AccentBright,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
                                 )
                             }
                         }
+                        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = GrinchColors.TextSecondary, modifier = Modifier.size(16.dp))
                     }
+                    Spacer(Modifier.weight(1f))
 
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
@@ -1230,6 +1497,17 @@ fun CinemaPlayerScreen(
                             }
 
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                val totalFlux = orderedSources.sumOf { sourceStreamsMap[it]?.size ?: 0 }.coerceAtLeast(nativeServers.size)
+                                CinemaHudButton(
+                                    icon = Icons.Rounded.Dns,
+                                    label = if (totalFlux > 0) "Flux ($totalFlux)" else "Sources & Flux"
+                                ) {
+                                    browsingSource = activeSource
+                                    fluxMenuOpen = true
+                                    qualityDrawerOpen = false
+                                    tracksDrawerOpen = false
+                                    bumpOverlay()
+                                }
                                 if (qualityOptions.isNotEmpty()) {
                                     val qLabel = if (selectedQualityKey == "auto") "Auto" else {
                                         qualityOptions.firstOrNull { it.key == selectedQualityKey }?.label ?: "Auto"
@@ -1237,6 +1515,7 @@ fun CinemaPlayerScreen(
                                     CinemaHudButton(icon = Icons.Rounded.Tune, label = "Qualité · $qLabel") {
                                         qualityDrawerOpen = true
                                         tracksDrawerOpen = false
+                                        fluxMenuOpen = false
                                         bumpOverlay()
                                     }
                                 }
@@ -1244,6 +1523,7 @@ fun CinemaPlayerScreen(
                                     CinemaHudButton(icon = Icons.Rounded.Subtitles, label = "Audio / Sous-titres") {
                                         tracksDrawerOpen = true
                                         qualityDrawerOpen = false
+                                        fluxMenuOpen = false
                                         bumpOverlay()
                                     }
                                 }
@@ -1480,6 +1760,460 @@ fun CinemaPlayerScreen(
                                         Text(opt.subLabel, color = GrinchColors.TextMuted, fontSize = 10.sp)
                                     }
                                     if (active) Icon(Icons.Rounded.Check, contentDescription = null, tint = GrinchColors.AccentBright, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ONYX-style 2-level Flux Menu: Providers (Moviez, Nyxora, BlinkFlux MP4, HeiwaStream) -> All streams of selected provider
+        if (fluxMenuOpen) {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .pointerInput(Unit) { detectTapGestures { fluxMenuOpen = false } }
+            ) {
+                val isWide = maxWidth >= 600.dp
+                val streamsForBrowsing = sourceStreamsMap[browsingSource].orEmpty()
+                val isBrowsingLoading = sourceLoadingMap[browsingSource] == true
+
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .fillMaxWidth(if (isWide) 0.88f else 0.94f)
+                        .widthIn(max = 820.dp)
+                        .fillMaxHeight(if (isWide) 0.82f else 0.88f)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(GrinchColors.Surface)
+                        .border(1.dp, GrinchColors.BorderLight, RoundedCornerShape(16.dp))
+                        .focusGroup()
+                        .pointerInput(Unit) { detectTapGestures { } }
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    // Header
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(GrinchColors.AccentSoft),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Rounded.Dns, contentDescription = null, tint = GrinchColors.AccentBright, modifier = Modifier.size(20.dp))
+                            }
+                            Column {
+                                Text("Sources & Flux", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp)
+                                Text(
+                                    "Sélectionnez un fournisseur (ex. Moviez) pour voir tous ses flux",
+                                    color = GrinchColors.TextSecondary,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .tvFocusable(shape = CircleShape, onClick = { fluxMenuOpen = false })
+                                .padding(6.dp)
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Fermer", tint = Color.White)
+                        }
+                    }
+
+                    if (isWide) {
+                        // Wide / Android TV: 2 columns side by side (Left = Providers, Right = Provider's streams)
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            // Left pane: Providers list
+                            Column(
+                                modifier = Modifier
+                                    .width(240.dp)
+                                    .fillMaxHeight(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text("FOURNISSEURS", color = GrinchColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                LazyColumn(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    items(orderedSources, key = { it.name }) { src ->
+                                        val isSelected = src == browsingSource
+                                        val isPlayingThis = src == activeSource
+                                        val srcStreams = sourceStreamsMap[src].orEmpty()
+                                        val srcLoading = sourceLoadingMap[src] == true
+                                        val subLabel = when {
+                                            srcLoading -> "Analyse en cours…"
+                                            srcStreams.isNotEmpty() -> "${srcStreams.size} flux ExoPlayer"
+                                            src == PlayerSource.HEIWA -> if (availability[src] == true) "Lecteur Web prêt" else "Mode Web"
+                                            else -> "Aucun flux direct"
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .then(if (isSelected) Modifier.focusRequester(fluxProviderFocus) else Modifier)
+                                                .tvFocusable(
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    focusedScale = 1.02f,
+                                                    unfocusedBorderColor = if (isSelected) GrinchColors.AccentBright else GrinchColors.Border,
+                                                    onClick = {
+                                                        browsingSource = src
+                                                        coroutineScope.launch {
+                                                            delay(60L)
+                                                            runCatching { fluxStreamFocus.requestFocus() }
+                                                        }
+                                                    }
+                                                )
+                                                .background(
+                                                    if (isSelected) GrinchColors.AccentSoft else GrinchColors.SurfaceElevated,
+                                                    RoundedCornerShape(10.dp)
+                                                )
+                                                .padding(horizontal = 12.dp, vertical = 11.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            if (isPlayingThis) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(8.dp)
+                                                        .clip(CircleShape)
+                                                        .background(GrinchColors.AccentBright)
+                                                )
+                                            }
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = src.label,
+                                                    color = if (isSelected) GrinchColors.AccentBright else Color.White,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 14.sp,
+                                                    maxLines = 1
+                                                )
+                                                Text(
+                                                    text = subLabel,
+                                                    color = GrinchColors.TextMuted,
+                                                    fontSize = 10.sp,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                            Icon(
+                                                imageVector = Icons.Rounded.ChevronRight,
+                                                contentDescription = null,
+                                                tint = if (isSelected) GrinchColors.AccentBright else GrinchColors.TextMuted,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Vertical divider
+                            Box(
+                                modifier = Modifier
+                                    .width(1.dp)
+                                    .fillMaxHeight()
+                                    .background(GrinchColors.Border)
+                            )
+
+                            // Right pane: All streams of selected provider
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "FLUX DE ${browsingSource.label.uppercase(Locale.US)}",
+                                        color = GrinchColors.TextMuted,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .tvFocusable(
+                                                shape = RoundedCornerShape(7.dp),
+                                                unfocusedBorderColor = GrinchColors.Border,
+                                                onClick = { refreshSourceStreams(browsingSource) }
+                                            )
+                                            .background(GrinchColors.SurfaceElevated, RoundedCornerShape(7.dp))
+                                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Refresh, contentDescription = "Actualiser", tint = GrinchColors.TextSecondary, modifier = Modifier.size(13.dp))
+                                        Text("Actualiser", color = GrinchColors.TextSecondary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+
+                                LazyColumn(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (isBrowsingLoading && streamsForBrowsing.isEmpty()) {
+                                        item {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(GrinchColors.SurfaceElevated)
+                                                    .padding(14.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                CircularProgressIndicator(
+                                                    color = GrinchColors.AccentBright,
+                                                    strokeWidth = 2.5.dp,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                                Text(
+                                                    text = "Recherche de tous les flux ${browsingSource.label}…",
+                                                    color = GrinchColors.TextSecondary,
+                                                    fontSize = 12.sp
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    items(streamsForBrowsing.indices.toList(), key = { "${browsingSource.name}-$it-${streamsForBrowsing[it].url}" }) { idx ->
+                                        val srv = streamsForBrowsing[idx]
+                                        val isActiveStream = !forceWebMode && activeSource == browsingSource && sniffedStream?.url == srv.url
+                                        val isFocusTarget = isActiveStream || (idx == 0 && streamsForBrowsing.none { !forceWebMode && activeSource == browsingSource && sniffedStream?.url == it.url })
+                                        val meta = listOfNotNull(
+                                            if (srv.isHls) "HLS · ExoPlayer" else "MP4 · ExoPlayer",
+                                            srv.quality.takeIf { it.isNotBlank() },
+                                            srv.language.takeIf { it.isNotBlank() }
+                                        ).joinToString(" · ")
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .then(if (isFocusTarget) Modifier.focusRequester(fluxStreamFocus) else Modifier)
+                                                .tvFocusable(
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    focusedScale = 1.02f,
+                                                    unfocusedBorderColor = if (isActiveStream) GrinchColors.AccentBright else GrinchColors.Border,
+                                                    onClick = { playExtractedStream(browsingSource, streamsForBrowsing, idx) }
+                                                )
+                                                .background(
+                                                    if (isActiveStream) GrinchColors.AccentSoft else GrinchColors.SurfaceElevated,
+                                                    RoundedCornerShape(10.dp)
+                                                )
+                                                .padding(horizontal = 13.dp, vertical = 11.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.PlayArrow,
+                                                contentDescription = null,
+                                                tint = if (isActiveStream) GrinchColors.AccentBright else Color.White,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = srv.label,
+                                                    color = Color.White,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontSize = 13.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(meta, color = GrinchColors.TextMuted, fontSize = 10.sp, maxLines = 1)
+                                            }
+                                            if (isActiveStream) {
+                                                Icon(Icons.Rounded.Check, contentDescription = null, tint = GrinchColors.AccentBright, modifier = Modifier.size(18.dp))
+                                            }
+                                        }
+                                    }
+
+                                    if (!isBrowsingLoading && streamsForBrowsing.isEmpty()) {
+                                        item {
+                                            Text(
+                                                text = if (browsingSource == PlayerSource.HEIWA) {
+                                                    "Aucun flux direct ExoPlayer extrait pour HeiwaStream (protection site). Utilisez le lecteur Web ci-dessous :"
+                                                } else {
+                                                    "Aucun flux ExoPlayer disponible sur ${browsingSource.label} pour ce titre."
+                                                },
+                                                color = GrinchColors.TextMuted,
+                                                fontSize = 11.sp,
+                                                modifier = Modifier.padding(vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+
+                                    // Web fallback ONLY for HeiwaStream (Moviez, Nyxora & BlinkFlux MP4 stay 100% ExoPlayer)
+                                    if (browsingSource == PlayerSource.HEIWA) {
+                                        item(key = "web-${browsingSource.name}") {
+                                            val isWebActive = forceWebMode && activeSource == browsingSource
+                                            val attachFocus = streamsForBrowsing.isEmpty()
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .then(if (attachFocus) Modifier.focusRequester(fluxStreamFocus) else Modifier)
+                                                    .tvFocusable(
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        focusedScale = 1.02f,
+                                                        unfocusedBorderColor = if (isWebActive) GrinchColors.AccentBright else GrinchColors.BorderLight,
+                                                        onClick = { openSourceWebMode(browsingSource) }
+                                                    )
+                                                    .background(
+                                                        if (isWebActive) GrinchColors.AccentSoft else GrinchColors.SurfaceElevated,
+                                                        RoundedCornerShape(10.dp)
+                                                    )
+                                                    .padding(horizontal = 13.dp, vertical = 11.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.Public, contentDescription = null, tint = GrinchColors.AccentBright, modifier = Modifier.size(18.dp))
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = "Ouvrir ${browsingSource.label} en Mode Web",
+                                                        color = Color.White,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        fontSize = 13.sp
+                                                    )
+                                                    Text("Lecteur intégré du site (si flux protégé)", color = GrinchColors.TextMuted, fontSize = 10.sp)
+                                                }
+                                                if (isWebActive) {
+                                                    Icon(Icons.Rounded.Check, contentDescription = null, tint = GrinchColors.AccentBright, modifier = Modifier.size(18.dp))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        // Narrow mobile: 2x2 provider grid at top + selected provider's streams below
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            orderedSources.chunked(2).forEach { pair ->
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    pair.forEach { src ->
+                                        val isSelected = src == browsingSource
+                                        val count = sourceStreamsMap[src]?.size ?: 0
+                                        Row(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .then(if (isSelected) Modifier.focusRequester(fluxProviderFocus) else Modifier)
+                                                .tvFocusable(
+                                                    shape = RoundedCornerShape(9.dp),
+                                                    unfocusedBorderColor = if (isSelected) GrinchColors.AccentBright else GrinchColors.Border,
+                                                    onClick = { browsingSource = src }
+                                                )
+                                                .background(if (isSelected) GrinchColors.AccentSoft else GrinchColors.SurfaceElevated, RoundedCornerShape(9.dp))
+                                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = src.label,
+                                                color = if (isSelected) GrinchColors.AccentBright else Color.White,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 12.sp,
+                                                maxLines = 1
+                                            )
+                                            Text(
+                                                text = if (sourceLoadingMap[src] == true) "…" else if (count > 0) "$count" else if (src == PlayerSource.HEIWA) "Web" else "0",
+                                                color = GrinchColors.TextMuted,
+                                                fontSize = 10.sp
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        LazyColumn(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (isBrowsingLoading && streamsForBrowsing.isEmpty()) {
+                                item {
+                                    Row(
+                                        modifier = Modifier.padding(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        CircularProgressIndicator(color = GrinchColors.AccentBright, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                                        Text("Extraction ${browsingSource.label}…", color = GrinchColors.TextSecondary, fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                            items(streamsForBrowsing.indices.toList(), key = { "m-${browsingSource.name}-$it-${streamsForBrowsing[it].url}" }) { idx ->
+                                val srv = streamsForBrowsing[idx]
+                                val isActiveStream = !forceWebMode && activeSource == browsingSource && sniffedStream?.url == srv.url
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .tvFocusable(
+                                            shape = RoundedCornerShape(9.dp),
+                                            unfocusedBorderColor = if (isActiveStream) GrinchColors.AccentBright else GrinchColors.Border,
+                                            onClick = { playExtractedStream(browsingSource, streamsForBrowsing, idx) }
+                                        )
+                                        .background(if (isActiveStream) GrinchColors.AccentSoft else GrinchColors.SurfaceElevated, RoundedCornerShape(9.dp))
+                                        .padding(11.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(srv.label, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        val meta = listOfNotNull(
+                                            if (srv.isHls) "HLS" else "MP4",
+                                            srv.quality.takeIf { it.isNotBlank() },
+                                            srv.language.takeIf { it.isNotBlank() }
+                                        ).joinToString(" · ")
+                                        Text(meta, color = GrinchColors.TextMuted, fontSize = 10.sp)
+                                    }
+                                    if (isActiveStream) Icon(Icons.Rounded.Check, contentDescription = null, tint = GrinchColors.AccentBright, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                            if (!isBrowsingLoading && streamsForBrowsing.isEmpty() && browsingSource != PlayerSource.HEIWA) {
+                                item {
+                                    Text(
+                                        text = "Aucun flux ExoPlayer disponible sur ${browsingSource.label}.",
+                                        color = GrinchColors.TextMuted,
+                                        fontSize = 11.sp,
+                                        modifier = Modifier.padding(8.dp)
+                                    )
+                                }
+                            }
+                            if (browsingSource == PlayerSource.HEIWA) {
+                                item(key = "m-web-${browsingSource.name}") {
+                                    val isWebActive = forceWebMode && activeSource == browsingSource
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .tvFocusable(
+                                                shape = RoundedCornerShape(9.dp),
+                                                unfocusedBorderColor = if (isWebActive) GrinchColors.AccentBright else GrinchColors.BorderLight,
+                                                onClick = { openSourceWebMode(browsingSource) }
+                                            )
+                                            .background(if (isWebActive) GrinchColors.AccentSoft else GrinchColors.SurfaceElevated, RoundedCornerShape(9.dp))
+                                            .padding(11.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Public, contentDescription = null, tint = GrinchColors.AccentBright, modifier = Modifier.size(17.dp))
+                                        Text("Ouvrir ${browsingSource.label} en Mode Web", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                                        if (isWebActive) Icon(Icons.Rounded.Check, contentDescription = null, tint = GrinchColors.AccentBright, modifier = Modifier.size(18.dp))
+                                    }
                                 }
                             }
                         }

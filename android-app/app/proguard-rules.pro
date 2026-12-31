@@ -13,3 +13,6 @@
 }
 -keepclassmembers class fr.grinchtv.app.data.** { *; }
 -keep class androidx.media3.exoplayer.hls.** { *; }
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}

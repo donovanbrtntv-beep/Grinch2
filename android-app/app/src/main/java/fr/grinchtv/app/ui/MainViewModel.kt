@@ -821,6 +821,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun searchTmdb(query: String): List<TmdbMedia> =
         runCatching { tmdb.searchMulti(query, 1) }.getOrDefault(emptyList())
 
+    fun currentStreamConfig(): fr.grinchtv.app.data.StreamConfig = _streamConfig.value
+
     suspend fun checkPlayerAvailability(source: PlayerSource, target: PlaybackTarget): Boolean =
         tmdb.checkAvailability(source, target, _streamConfig.value)
 
