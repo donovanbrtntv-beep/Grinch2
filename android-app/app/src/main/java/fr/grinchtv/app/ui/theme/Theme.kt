@@ -3,11 +3,14 @@ package fr.grinchtv.app.ui.theme
 import android.app.UiModeManager
 import android.content.Context
 import android.content.res.Configuration
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Indication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
@@ -23,11 +26,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 
 object GrinchColors {
     val Background = Color(0xFF070907)
@@ -142,29 +147,57 @@ fun isTvDevice(context: Context): Boolean {
 }
 
 /**
- * Adds clean touch click + crisp instant D-pad remote focus highlight (red border, zero animation lag).
- * Works seamlessly across Android Mobile, Tablet, Android TV, Google TV, and Fire Stick.
+ * Adds clean touch click + universal high-contrast D-pad focus halo (pure white outer ring + black inner contrast ring + subtle lift).
+ * Visible on ANY poster or button color (red, green, blue, white, black) across Mobile, Tablet, Android TV, Google TV, and Fire Stick.
  */
+@OptIn(ExperimentalFoundationApi::class)
 fun Modifier.tvFocusable(
     shape: Shape = RoundedCornerShape(10.dp),
-    focusedScale: Float = 1f,
+    focusedScale: Float = 1.04f,
     focusedBorderWidth: Dp = 2.5.dp,
-    focusedBorderColor: Color = GrinchColors.FocusRed,
+    focusedBorderColor: Color = Color.White,
     unfocusedBorderColor: Color = Color.Transparent,
     unfocusedBorderWidth: Dp = 1.dp,
     indication: Indication? = null,
     enabled: Boolean = true,
     onFocusChange: ((Boolean) -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit
 ): Modifier = composed {
     var focused by remember { mutableStateOf(false) }
     val interactionSource = remember { MutableInteractionSource() }
+    val showFocus = focused && enabled
     this
-        .clip(shape)
-        .border(
-            width = if (focused && enabled) focusedBorderWidth else unfocusedBorderWidth,
-            color = if (focused && enabled) focusedBorderColor else unfocusedBorderColor,
-            shape = shape
+        .zIndex(if (showFocus) 8f else 0f)
+        .graphicsLayer {
+            val s = if (showFocus) focusedScale else 1f
+            scaleX = s
+            scaleY = s
+        }
+        .then(
+            if (showFocus) {
+                Modifier
+                    .border(
+                        width = focusedBorderWidth,
+                        color = focusedBorderColor,
+                        shape = shape
+                    )
+                    .padding(focusedBorderWidth)
+                    .border(
+                        width = 1.5.dp,
+                        color = Color.Black.copy(alpha = 0.92f),
+                        shape = shape
+                    )
+                    .clip(shape)
+            } else {
+                Modifier
+                    .clip(shape)
+                    .border(
+                        width = unfocusedBorderWidth,
+                        color = unfocusedBorderColor,
+                        shape = shape
+                    )
+            }
         )
         .onFocusChanged {
             if (focused != it.isFocused) {
@@ -172,11 +205,23 @@ fun Modifier.tvFocusable(
                 onFocusChange?.invoke(it.isFocused)
             }
         }
-        .clickable(
-            enabled = enabled,
-            interactionSource = interactionSource,
-            indication = indication,
-            onClick = onClick
+        .then(
+            if (onLongClick != null) {
+                Modifier.combinedClickable(
+                    enabled = enabled,
+                    interactionSource = interactionSource,
+                    indication = indication,
+                    onLongClick = onLongClick,
+                    onClick = onClick
+                )
+            } else {
+                Modifier.clickable(
+                    enabled = enabled,
+                    interactionSource = interactionSource,
+                    indication = indication,
+                    onClick = onClick
+                )
+            }
         )
 }
 

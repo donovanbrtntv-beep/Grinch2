@@ -80,6 +80,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var isTvOverlayVisible: Boolean = true
     @Volatile
     var isCinemaOverlayVisible: Boolean = true
+    @Volatile
+    var isCinemaNativeMode: Boolean = false
     var onCheckUpdateRequested: (() -> Unit)? = null
     var onDismissReleaseNotesRequested: (() -> Unit)? = null
 
@@ -739,7 +741,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (snap.watchlist.isNotEmpty()) {
             val map = LinkedHashMap<String, WatchlistItem>()
             snap.watchlist.forEach { map["${it.type}_${it.id}"] = it }
-            _watchlist.value.forEach { map.putIfAbsent("${it.type}_${it.id}", it) }
+            _watchlist.value.forEach {
+                val key = "${it.type}_${it.id}"
+                if (!map.containsKey(key)) map[key] = it
+            }
             val merged = map.values.sortedByDescending { it.addedAt }.take(200)
             _watchlist.value = merged
             store.saveWatchlist(merged)
@@ -747,7 +752,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (snap.history.isNotEmpty()) {
             val map = LinkedHashMap<String, WatchHistoryItem>()
             snap.history.forEach { map["${it.type}_${it.id}"] = it }
-            _history.value.forEach { map.putIfAbsent("${it.type}_${it.id}", it) }
+            _history.value.forEach {
+                val key = "${it.type}_${it.id}"
+                if (!map.containsKey(key)) map[key] = it
+            }
             val merged = map.values.sortedByDescending { it.updatedAt }.take(30)
             _history.value = merged
             store.saveHistory(merged)

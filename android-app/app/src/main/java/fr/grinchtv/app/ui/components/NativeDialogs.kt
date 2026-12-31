@@ -943,17 +943,12 @@ fun MediaDetailModal(
                                         .horizontalScroll(rememberScrollState()),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    // Play button (GREEN focus highlight + auto-focused when details open)
-                                    var playBtnFocused by remember { mutableStateOf(false) }
+                                    // Play button (universal high-contrast focus halo + auto-focused when details open)
                                     Row(
                                         modifier = Modifier
                                             .focusRequester(playBtnFocus)
                                             .tvFocusable(
                                                 shape = RoundedCornerShape(9.dp),
-                                                focusedBorderColor = Color(0xFFA3FF5E),
-                                                focusedBorderWidth = 3.dp,
-                                                unfocusedBorderColor = Color(0xFF52D11B).copy(alpha = 0.65f),
-                                                onFocusChange = { playBtnFocused = it },
                                                 onClick = {
                                                     viewModel.playMedia(
                                                         PlaybackTarget(
@@ -970,10 +965,7 @@ fun MediaDetailModal(
                                                     )
                                                 }
                                             )
-                                            .background(
-                                                if (playBtnFocused) Color(0xFF52D11B) else GrinchColors.Accent,
-                                                RoundedCornerShape(9.dp)
-                                            )
+                                            .background(GrinchColors.Accent, RoundedCornerShape(9.dp))
                                             .padding(horizontal = 18.dp, vertical = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)

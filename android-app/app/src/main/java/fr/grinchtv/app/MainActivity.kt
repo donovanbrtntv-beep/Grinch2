@@ -28,10 +28,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -73,6 +75,8 @@ class MainActivity : ComponentActivity() {
 
     private var overlayToggleSignal by mutableIntStateOf(0)
     private var cinemaPlayPauseSignal by mutableIntStateOf(0)
+    private var cinemaSeekSignal by mutableIntStateOf(0)
+    private var cinemaSeekDeltaMs by mutableLongStateOf(0L)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -109,7 +113,9 @@ class MainActivity : ComponentActivity() {
                 GrinchTvNativeApp(
                     viewModel = viewModel,
                     overlayToggleSignal = overlayToggleSignal,
-                    cinemaPlayPauseSignal = cinemaPlayPauseSignal
+                    cinemaPlayPauseSignal = cinemaPlayPauseSignal,
+                    cinemaSeekSignal = cinemaSeekSignal,
+                    cinemaSeekDeltaMs = cinemaSeekDeltaMs
                 )
             }
         }
@@ -164,7 +170,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // Toggle Cinema player top overlay via Menu/Info/Guide keys, and Play/Pause via OK/Enter when watching
+            // Toggle Cinema player HUD via Menu/Info/Guide/Up/Down, Play/Pause via OK/Space, and Seek -10s/+10s via Left/Right in native ExoPlayer mode
             if (cinemaOpen) {
                 when (event.keyCode) {
                     KeyEvent.KEYCODE_MENU,
@@ -172,6 +178,27 @@ class MainActivity : ComponentActivity() {
                     KeyEvent.KEYCODE_GUIDE -> {
                         overlayToggleSignal++
                         return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_UP,
+                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        if (viewModel.isCinemaNativeMode && !viewModel.isCinemaOverlayVisible) {
+                            overlayToggleSignal++
+                            return true
+                        }
+                    }
+                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        if (viewModel.isCinemaNativeMode && !viewModel.isCinemaOverlayVisible) {
+                            cinemaSeekDeltaMs = -10_000L
+                            cinemaSeekSignal++
+                            return true
+                        }
+                    }
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        if (viewModel.isCinemaNativeMode && !viewModel.isCinemaOverlayVisible) {
+                            cinemaSeekDeltaMs = 10_000L
+                            cinemaSeekSignal++
+                            return true
+                        }
                     }
                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
                     KeyEvent.KEYCODE_MEDIA_PLAY,
@@ -242,7 +269,9 @@ class MainActivity : ComponentActivity() {
 private fun GrinchTvNativeApp(
     viewModel: MainViewModel,
     overlayToggleSignal: Int,
-    cinemaPlayPauseSignal: Int
+    cinemaPlayPauseSignal: Int,
+    cinemaSeekSignal: Int,
+    cinemaSeekDeltaMs: Long
 ) {
     val activeTab by viewModel.activeTab.collectAsState()
     val introVisible by viewModel.introVisible.collectAsState()
@@ -257,6 +286,7 @@ private fun GrinchTvNativeApp(
     val session by viewModel.session.collectAsState()
     val updateStatus by viewModel.updateStatus.collectAsState()
     val toastMessage by viewModel.toastMessage.collectAsState()
+    val playerActive = playbackTarget != null || tvPlayerOpen
 
     val hasAnyOverlay = playbackTarget != null ||
         tvPlayerOpen ||
@@ -284,7 +314,11 @@ private fun GrinchTvNativeApp(
     ) {
         val isWide = maxWidth >= 680.dp
 
-        Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .focusProperties { canFocus = !playerActive }
+        ) {
             TopNavBar(
                 activeTab = activeTab,
                 session = session,
@@ -319,7 +353,6 @@ private fun GrinchTvNativeApp(
         }
 
         // Modals (hidden while a fullscreen player is open so Android Dialog windows NEVER cover the player!)
-        val playerActive = playbackTarget != null || tvPlayerOpen
         if (!playerActive) {
             if (searchOpen) {
                 SearchModal(viewModel = viewModel, onDismiss = { viewModel.closeSearch() })
@@ -381,6 +414,8 @@ private fun GrinchTvNativeApp(
                 viewModel = viewModel,
                 overlayToggleSignal = overlayToggleSignal,
                 playPauseSignal = cinemaPlayPauseSignal,
+                seekSignal = cinemaSeekSignal,
+                seekDeltaMs = cinemaSeekDeltaMs,
                 onClose = { viewModel.closeCinemaPlayer() }
             )
         }

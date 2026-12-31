@@ -2,6 +2,8 @@ package fr.grinchtv.app.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,11 +49,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import fr.grinchtv.app.data.IptvChannel
 import fr.grinchtv.app.ui.MainViewModel
 import fr.grinchtv.app.ui.components.ChannelLogoBox
@@ -184,6 +189,15 @@ fun LiveTvScreen(
                         .background(GrinchColors.AccentBright, RoundedCornerShape(6.dp))
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 )
+                if (isTv) {
+                    Text(
+                        text = "OK : lancer · Appui long : favori",
+                        color = GrinchColors.TextMuted,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -305,7 +319,8 @@ fun LiveTvScreen(
                         fallbackLogoUrl = viewModel.getChannelFallbackLogo(ch),
                         isFavorite = favorites.contains(ch.id),
                         isLastWatched = isLastWatched,
-                        modifier = if (isRestoreTarget) Modifier.focusRequester(restoreFocusRequester) else Modifier,
+                        isTv = isTv,
+                        cardModifier = if (isRestoreTarget) Modifier.focusRequester(restoreFocusRequester) else Modifier,
                         tonightMode = tonightMode,
                         nowNext = viewModel.getNowNext(ch, nowMs - streamDelay),
                         evening = if (tonightMode) viewModel.getEveningPrograms(ch, tonightTargetMs) else null,
@@ -325,71 +340,79 @@ private fun ChannelCard(
     fallbackLogoUrl: String,
     isFavorite: Boolean,
     isLastWatched: Boolean = false,
-    modifier: Modifier = Modifier,
+    isTv: Boolean = false,
+    cardModifier: Modifier = Modifier,
     tonightMode: Boolean,
     nowNext: fr.grinchtv.app.data.EpgNowNext,
     evening: fr.grinchtv.app.data.EpgEveningPrograms?,
     onOpen: () -> Unit,
     onToggleFav: () -> Unit
 ) {
-    Column(
-        modifier = modifier
+    var cardFocused by remember { mutableStateOf(false) }
+
+    Box(
+        modifier = Modifier
             .fillMaxWidth()
-            .tvFocusable(
-                shape = RoundedCornerShape(11.dp),
-                focusedScale = 1.03f,
-                unfocusedBorderColor = if (isLastWatched) GrinchColors.Accent.copy(alpha = 0.65f) else GrinchColors.Border,
-                onClick = onOpen
-            )
-            .background(GrinchColors.Surface, RoundedCornerShape(11.dp))
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .zIndex(if (cardFocused) 8f else 0f)
+            .graphicsLayer {
+                val s = if (cardFocused) 1.03f else 1f
+                scaleX = s
+                scaleY = s
+            }
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(11.dp)
+        Column(
+            modifier = cardModifier
+                .fillMaxWidth()
+                .tvFocusable(
+                    shape = RoundedCornerShape(11.dp),
+                    focusedScale = 1f,
+                    unfocusedBorderColor = if (isLastWatched) GrinchColors.Accent.copy(alpha = 0.65f) else GrinchColors.Border,
+                    onFocusChange = { cardFocused = it },
+                    onLongClick = onToggleFav,
+                    onClick = onOpen
+                )
+                .background(GrinchColors.Surface, RoundedCornerShape(11.dp))
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            ChannelLogoBox(
-                name = channel.name,
-                logoUrl = logoUrl,
-                fallbackLogoUrl = fallbackLogoUrl,
-                size = 46.dp
-            )
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    channel.channelNumber?.let {
-                        Text("#$it", color = GrinchColors.AccentBright, fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(11.dp)
+            ) {
+                ChannelLogoBox(
+                    name = channel.name,
+                    logoUrl = logoUrl,
+                    fallbackLogoUrl = fallbackLogoUrl,
+                    size = 46.dp
+                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 30.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        channel.channelNumber?.let {
+                            Text("#$it", color = GrinchColors.AccentBright, fontWeight = FontWeight.ExtraBold, fontSize = 11.sp)
+                        }
+                        Text(
+                            text = channel.name,
+                            color = GrinchColors.TextPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                     Text(
-                        text = channel.name,
-                        color = GrinchColors.TextPrimary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        text = "${channel.group} · ${channel.allStreams.size} flux",
+                        color = GrinchColors.TextMuted,
+                        fontSize = 10.sp,
+                        maxLines = 1
                     )
                 }
-                Text(
-                    text = "${channel.group} · ${channel.allStreams.size} flux",
-                    color = GrinchColors.TextMuted,
-                    fontSize = 10.sp,
-                    maxLines = 1
-                )
             }
-            Box(
-                modifier = Modifier
-                    .tvFocusable(shape = CircleShape, onClick = onToggleFav)
-                    .padding(5.dp)
-            ) {
-                Icon(
-                    imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                    contentDescription = "Favori",
-                    tint = if (isFavorite) GrinchColors.Danger else GrinchColors.TextMuted,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-        }
 
         if (tonightMode) {
             val first = evening?.first
@@ -480,6 +503,34 @@ private fun ChannelCard(
                 Text("En direct", color = GrinchColors.TextMuted, fontSize = 11.sp)
                 Spacer(Modifier.height(4.dp))
             }
+        }
+        }
+
+        // Sibling favorite heart: NEVER nested inside the focusable card so OK/tap on the card always opens the channel.
+        // On TV it stays non-D-pad-focusable (use long-press OK on the card, the player HUD button, or pointer/touch tap on the heart).
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 8.dp, end = 8.dp)
+                .zIndex(12f)
+                .clip(CircleShape)
+                .then(
+                    if (isTv) {
+                        Modifier.pointerInput(onToggleFav) {
+                            detectTapGestures(onTap = { onToggleFav() })
+                        }
+                    } else {
+                        Modifier.clickable(onClick = onToggleFav)
+                    }
+                )
+                .padding(6.dp)
+        ) {
+            Icon(
+                imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                contentDescription = if (isFavorite) "Retirer des favoris" else "Ajouter aux favoris",
+                tint = if (isFavorite) GrinchColors.Danger else GrinchColors.TextMuted,
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
 }

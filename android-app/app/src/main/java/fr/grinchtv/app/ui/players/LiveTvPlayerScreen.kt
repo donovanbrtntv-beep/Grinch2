@@ -10,6 +10,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.List
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
@@ -156,7 +158,9 @@ fun LiveTvPlayerScreen(
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     val hudPlayFocus = remember { FocusRequester() }
+    val fluxActiveFocus = remember { FocusRequester() }
     val fluxDrawerCloseFocus = remember { FocusRequester() }
+    val qualityActiveFocus = remember { FocusRequester() }
     val qualityDrawerCloseFocus = remember { FocusRequester() }
     val channelsDrawerCloseFocus = remember { FocusRequester() }
 
@@ -241,10 +245,18 @@ fun LiveTvPlayerScreen(
 
     // Auto-focus an interactive control whenever the HUD overlay or any drawer opens (critical for TV remote!)
     LaunchedEffect(overlayVisible, channelsDrawerOpen, fluxDrawerOpen, qualityDrawerOpen) {
-        delay(80L)
+        delay(90L)
         when {
-            fluxDrawerOpen -> runCatching { fluxDrawerCloseFocus.requestFocus() }
-            qualityDrawerOpen -> runCatching { qualityDrawerCloseFocus.requestFocus() }
+            fluxDrawerOpen -> {
+                if (runCatching { fluxActiveFocus.requestFocus() }.isFailure) {
+                    runCatching { fluxDrawerCloseFocus.requestFocus() }
+                }
+            }
+            qualityDrawerOpen -> {
+                if (runCatching { qualityActiveFocus.requestFocus() }.isFailure) {
+                    runCatching { qualityDrawerCloseFocus.requestFocus() }
+                }
+            }
             channelsDrawerOpen -> runCatching { channelsDrawerCloseFocus.requestFocus() }
             overlayVisible -> runCatching { hudPlayFocus.requestFocus() }
         }
@@ -430,12 +442,15 @@ fun LiveTvPlayerScreen(
             .fillMaxSize()
             .background(Color.Black)
     ) {
-        // Native Media3 ExoPlayer surface
+        // Native Media3 ExoPlayer surface (non-focusable so D-pad NEVER gets trapped on it!)
         AndroidView(
             factory = { ctx ->
                 PlayerView(ctx).apply {
                     player = exoPlayer
                     useController = false
+                    isFocusable = false
+                    isFocusableInTouchMode = false
+                    descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
                     resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                     keepScreenOn = true
                     layoutParams = FrameLayout.LayoutParams(
@@ -543,6 +558,7 @@ fun LiveTvPlayerScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .focusGroup()
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
@@ -783,9 +799,10 @@ fun LiveTvPlayerScreen(
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
                         .fillMaxHeight()
-                        .width(300.dp)
+                        .width(310.dp)
                         .background(GrinchColors.Surface)
                         .border(1.dp, GrinchColors.BorderLight)
+                        .focusGroup()
                         .pointerInput(Unit) { detectTapGestures { } }
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -818,12 +835,18 @@ fun LiveTvPlayerScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .then(if (active) Modifier.focusRequester(fluxActiveFocus) else Modifier)
                                     .tvFocusable(
                                         shape = RoundedCornerShape(9.dp),
+                                        focusedScale = 1.02f,
                                         unfocusedBorderColor = if (active) GrinchColors.AccentBright else GrinchColors.Border,
                                         onClick = {
-                                            streamIndex = idx
+                                            failoverMessage = null
+                                            streamError = null
+                                            isBuffering = true
                                             useProxyFallback = false
+                                            streamIndex = idx
+                                            retryToken++
                                             fluxDrawerOpen = false
                                             bumpOverlay()
                                         }
@@ -837,6 +860,9 @@ fun LiveTvPlayerScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(s.label, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                                     Text(s.rawName, color = GrinchColors.TextMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                if (active) {
+                                    Icon(Icons.Rounded.Check, contentDescription = "Actif", tint = GrinchColors.AccentBright, modifier = Modifier.size(18.dp))
                                 }
                             }
                         }
@@ -860,6 +886,7 @@ fun LiveTvPlayerScreen(
                         .width(290.dp)
                         .background(GrinchColors.Surface)
                         .border(1.dp, GrinchColors.BorderLight)
+                        .focusGroup()
                         .pointerInput(Unit) { detectTapGestures { } }
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -885,8 +912,10 @@ fun LiveTvPlayerScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .then(if (active) Modifier.focusRequester(qualityActiveFocus) else Modifier)
                                     .tvFocusable(
                                         shape = RoundedCornerShape(9.dp),
+                                        focusedScale = 1.02f,
                                         unfocusedBorderColor = if (active) GrinchColors.AccentBright else GrinchColors.Border,
                                         onClick = {
                                             selectedQualityKey = "auto"
@@ -907,6 +936,9 @@ fun LiveTvPlayerScreen(
                                     Text("Auto (Recommandé)", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                                     Text("Adapte la qualité selon le débit", color = GrinchColors.TextMuted, fontSize = 10.sp)
                                 }
+                                if (active) {
+                                    Icon(Icons.Rounded.Check, contentDescription = "Actif", tint = GrinchColors.AccentBright, modifier = Modifier.size(18.dp))
+                                }
                             }
                         }
                         items(qualityOptions, key = { it.key }) { opt ->
@@ -914,8 +946,10 @@ fun LiveTvPlayerScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .then(if (active) Modifier.focusRequester(qualityActiveFocus) else Modifier)
                                     .tvFocusable(
                                         shape = RoundedCornerShape(9.dp),
+                                        focusedScale = 1.02f,
                                         unfocusedBorderColor = if (active) GrinchColors.AccentBright else GrinchColors.Border,
                                         onClick = {
                                             selectedQualityKey = opt.key
@@ -935,6 +969,9 @@ fun LiveTvPlayerScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(opt.label, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                                     Text(opt.subLabel, color = GrinchColors.TextMuted, fontSize = 10.sp)
+                                }
+                                if (active) {
+                                    Icon(Icons.Rounded.Check, contentDescription = "Actif", tint = GrinchColors.AccentBright, modifier = Modifier.size(18.dp))
                                 }
                             }
                         }
@@ -964,6 +1001,7 @@ fun LiveTvPlayerScreen(
                         .width(320.dp)
                         .background(GrinchColors.Surface)
                         .border(1.dp, GrinchColors.BorderLight)
+                        .focusGroup()
                         .pointerInput(Unit) { detectTapGestures { } }
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)

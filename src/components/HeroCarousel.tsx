@@ -16,7 +16,7 @@ interface HeroCarouselProps {
   onQuickPlay: (item: TmdbMedia, type: MediaType) => void;
   onSelectDetail: (type: MediaType, id: number) => void;
   onToggleWatchlist: (item: WatchlistItem) => void;
-  onOpenTv: () => void;
+  onOpenTv?: () => void;
 }
 
 const AUTO_ADVANCE_MS = 3500;
@@ -27,7 +27,6 @@ export function HeroCarousel({
   onQuickPlay,
   onSelectDetail,
   onToggleWatchlist,
-  onOpenTv,
 }: HeroCarouselProps) {
   const [activeIndex, setActiveIndex] = useState(0);
   const [paused, setPaused] = useState(false);
@@ -216,16 +215,7 @@ export function HeroCarousel({
                     )}
                   </button>
                 </>
-              ) : (
-                <button
-                  type="button"
-                  onClick={onOpenTv}
-                  className="inline-flex items-center gap-2 px-6 py-3 rounded-lg bg-[#65c429] text-[#071104] text-sm font-semibold hover:bg-[#74d338] transition-colors whitespace-nowrap shrink-0"
-                >
-                  <Play className="h-4 w-4 fill-current" />
-                  <span>Ouvrir la TV en direct</span>
-                </button>
-              )}
+              ) : null}
             </div>
           </div>
 

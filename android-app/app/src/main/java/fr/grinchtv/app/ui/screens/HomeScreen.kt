@@ -26,7 +26,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.CircularProgressIndicator
@@ -292,22 +291,6 @@ fun HomeScreen(
                                     tint = if (inList) GrinchColors.AccentBright else Color.White,
                                     modifier = Modifier.size(18.dp)
                                 )
-                            }
-
-                            Row(
-                                modifier = Modifier
-                                    .tvFocusable(
-                                        shape = RoundedCornerShape(9.dp),
-                                        unfocusedBorderColor = GrinchColors.BorderLight,
-                                        onClick = { viewModel.selectTab(AppTab.TV) }
-                                    )
-                                    .background(Color(0xB8151B15), RoundedCornerShape(9.dp))
-                                    .padding(horizontal = 13.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(Icons.Rounded.LiveTv, contentDescription = null, tint = GrinchColors.AccentBright, modifier = Modifier.size(17.dp))
-                                Text("TV", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                             }
                         }
                     }
