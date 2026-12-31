@@ -104,11 +104,11 @@ class IptvRepository(private val context: Context) {
         val iptvOrgFr = fetchOptionalText("https://iptv-org.github.io/iptv/countries/fr.m3u")
         val iptvOrgStreamsFr = fetchOptionalText("https://raw.githubusercontent.com/iptv-org/iptv/master/streams/fr.m3u")
 
-        val primary = parseM3u(iptvOrgFr + "\n" + iptvOrgStreamsFr)
+        val primary = parseM3u(iptvOrgFr + "\n" + iptvOrgStreamsFr, sourcePriority = 0)
             .filter { !foreignRe.containsMatchIn(it.name) && !foreignRe.containsMatchIn(it.tvgId) && !it.tvgId.contains("france24.fr@english", true) && !it.tvgId.contains("france24.fr@arabic", true) }
-        val secondary = parseM3u(chainesFrText + "\n" + chainesMondeText)
+        val secondary = parseM3u(chainesFrText + "\n" + chainesMondeText, sourcePriority = 1)
             .filter { !foreignRe.containsMatchIn(it.name) && !foreignRe.containsMatchIn(it.tvgId) }
-        val base = parseM3u(baseText)
+        val base = parseM3u(baseText, sourcePriority = 2)
             .filter { !foreignRe.containsMatchIn(it.name) && !foreignRe.containsMatchIn(it.tvgId) }
 
         val combined = primary + secondary + base
@@ -133,7 +133,7 @@ class IptvRepository(private val context: Context) {
         return if (end == -1) "" else line.substring(start, end).trim()
     }
 
-    private fun parseM3u(content: String): List<IptvChannel> {
+    private fun parseM3u(content: String, sourcePriority: Int = 2): List<IptvChannel> {
         val out = mutableListOf<IptvChannel>()
         val lines = content.removePrefix("\uFEFF").lineSequence()
         var pendingTvgId = ""
@@ -170,7 +170,8 @@ class IptvRepository(private val context: Context) {
                         logo = if (pendingLogo.startsWith("http")) pendingLogo else "",
                         group = inferFrenchCategory(name, pendingGroup),
                         channelNumber = pendingChno ?: idx,
-                        url = cleanUrl
+                        url = cleanUrl,
+                        sourcePriority = sourcePriority
                     )
                 )
                 pendingTvgId = ""
@@ -407,10 +408,83 @@ class IptvRepository(private val context: Context) {
         return guide?.iconByChannelId?.get(id).orEmpty()
     }
 
+    private val eveningFillerRe = Regex(
+        "^(m[eé]t[eé]o|tirage du loto|my million|euromillions|euro millions|loto|keno|journal|le 20\\s?h|le 19\\s?45|jt\\b|flash info|info trafic|petits plats|tout le sport|c['’]est canteloup|nos chers voisins|sc[eè]nes de m[eé]nages|un si grand soleil|demain nous appartient|plus belle la vie|la bo[iî]te [aà] questions|bande[- ]annonce|programmes de la nuit|fin des programmes|d[eé]crochage)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    private fun isEveningFiller(prog: EpgProgramItem): Boolean {
+        val durationMin = (prog.stop - prog.start) / 60_000L
+        if (durationMin < 20L) return true
+        val title = prog.title.trim()
+        if (eveningFillerRe.containsMatchIn(title)) return true
+        val cat = prog.category.trim().lowercase(Locale.FRANCE)
+        if (durationMin < 35L && Regex("\\b(m[eé]t[eé]o|loterie|jeux d'argent|bulletin)\\b").containsMatchIn(cat)) {
+            return true
+        }
+        return false
+    }
+
+    fun getChannelEveningPrograms(
+        channel: IptvChannel,
+        guide: EpgGuideData?,
+        nowMs: Long = System.currentTimeMillis()
+    ): EpgEveningPrograms {
+        val id = resolveEpgChannelId(channel, guide) ?: return EpgEveningPrograms(null, null)
+        val programs = guide?.byChannelId?.get(id) ?: return EpgEveningPrograms(null, null)
+        if (programs.isEmpty()) return EpgEveningPrograms(null, null)
+
+        val cal = java.util.Calendar.getInstance().apply { timeInMillis = nowMs }
+        fun atTime(dayOffset: Int, hour: Int, minute: Int): Long {
+            val c = cal.clone() as java.util.Calendar
+            c.add(java.util.Calendar.DAY_OF_YEAR, dayOffset)
+            c.set(java.util.Calendar.HOUR_OF_DAY, hour)
+            c.set(java.util.Calendar.MINUTE, minute)
+            c.set(java.util.Calendar.SECOND, 0)
+            c.set(java.util.Calendar.MILLISECOND, 0)
+            return c.timeInMillis
+        }
+
+        val primeStart = atTime(0, 20, 40)
+        val primeTarget = atTime(0, 21, 10)
+        val primeEnd = atTime(0, 22, 25)
+        val probeTs = atTime(0, 21, 20)
+        val lateEnd = atTime(1, 2, 0)
+
+        fun scorePrime(p: EpgProgramItem): Long {
+            val durMin = (p.stop - p.start) / 60_000L
+            val dist = kotlin.math.abs(p.start - primeTarget)
+            val lengthBonus = if (durMin >= 45L) 15 * 60_000L else 0L
+            return dist - lengthBonus
+        }
+
+        val inPrime = programs.filter { it.start in primeStart..primeEnd }
+        val idealPrime = inPrime.filter { (it.stop - it.start) / 60_000L >= 25L && !isEveningFiller(it) }
+        val longPrime = inPrime.filter { (it.stop - it.start) / 60_000L >= 25L }
+
+        val first: EpgProgramItem? = when {
+            idealPrime.isNotEmpty() -> idealPrime.minByOrNull { scorePrime(it) }
+            longPrime.isNotEmpty() -> longPrime.minByOrNull { scorePrime(it) }
+            else -> programs.firstOrNull { probeTs in it.start until it.stop && (it.stop - it.start) / 60_000L >= 25L && !isEveningFiller(it) }
+                ?: programs.firstOrNull { probeTs in it.start until it.stop && (it.stop - it.start) / 60_000L >= 25L }
+                ?: programs.firstOrNull { it.start in (primeStart - 25 * 60_000L)..primeEnd && !isEveningFiller(it) }
+                ?: programs.firstOrNull { probeTs in it.start until it.stop }
+        }
+
+        var second: EpgProgramItem? = null
+        if (first != null) {
+            val afterFirst = programs.filter {
+                it != first && it.start >= first.stop - 5 * 60_000L && it.start <= lateEnd
+            }
+            second = afterFirst.firstOrNull { (it.stop - it.start) / 60_000L >= 20L && !isEveningFiller(it) }
+                ?: afterFirst.firstOrNull { (it.stop - it.start) / 60_000L >= 15L }
+                ?: afterFirst.firstOrNull()
+        }
+
+        return EpgEveningPrograms(first, second)
+    }
+
     fun getTonightProgram(channel: IptvChannel, guide: EpgGuideData?, targetMs: Long): EpgProgramItem? {
-        val id = resolveEpgChannelId(channel, guide) ?: return null
-        val programs = guide?.byChannelId?.get(id) ?: return null
-        return programs.firstOrNull { targetMs in it.start until it.stop }
-            ?: programs.firstOrNull { it.start >= targetMs && it.start <= targetMs + 2 * 60 * 60_000L }
+        return getChannelEveningPrograms(channel, guide, targetMs).first
     }
 }

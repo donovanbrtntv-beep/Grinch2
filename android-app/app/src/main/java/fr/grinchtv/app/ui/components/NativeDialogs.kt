@@ -91,6 +91,7 @@ import coil.compose.AsyncImage
 import fr.grinchtv.app.ReleaseNotes
 import fr.grinchtv.app.UpdateStatus
 import fr.grinchtv.app.data.IptvChannel
+import fr.grinchtv.app.data.MovieCamHdEstimate
 import fr.grinchtv.app.data.PlaybackTarget
 import fr.grinchtv.app.data.RequestModalTarget
 import fr.grinchtv.app.data.StreamConfig
@@ -98,6 +99,7 @@ import fr.grinchtv.app.data.TmdbEpisode
 import fr.grinchtv.app.data.TmdbMedia
 import fr.grinchtv.app.data.TmdbMediaDetails
 import fr.grinchtv.app.data.TmdbPersonDetails
+import fr.grinchtv.app.data.UpcomingReleaseInfo
 import fr.grinchtv.app.data.WatchlistItem
 import fr.grinchtv.app.ui.MainViewModel
 import fr.grinchtv.app.ui.theme.GrinchColors
@@ -588,6 +590,8 @@ fun MediaDetailModal(
     var trailerKey by remember(type, id) { mutableStateOf<String?>(null) }
     var collectionName by remember(type, id) { mutableStateOf<String?>(null) }
     var collectionParts by remember(type, id) { mutableStateOf<List<TmdbMedia>>(emptyList()) }
+    var upcomingRelease by remember(type, id) { mutableStateOf<UpcomingReleaseInfo?>(null) }
+    var camHdInfo by remember(type, id) { mutableStateOf<MovieCamHdEstimate?>(null) }
 
     var selectedSeason by remember(type, id) { mutableIntStateOf(1) }
     var episodes by remember(type, id, selectedSeason) { mutableStateOf<List<TmdbEpisode>>(emptyList()) }
@@ -598,6 +602,8 @@ fun MediaDetailModal(
     LaunchedEffect(type, id) {
         loading = true
         error = null
+        upcomingRelease = null
+        camHdInfo = null
         val res = viewModel.fetchDetails(type, id)
         res.onSuccess { d ->
             details = d
@@ -606,6 +612,14 @@ fun MediaDetailModal(
             selectedSeason = firstSeason
             scope.launch {
                 trailerKey = viewModel.fetchTrailer(type, id)?.key
+            }
+            scope.launch {
+                upcomingRelease = viewModel.resolveUpcomingRelease(d, type)
+            }
+            if (type == "movie") {
+                scope.launch {
+                    camHdInfo = viewModel.resolveMovieCamHd(d)
+                }
             }
             d.belongs_to_collection?.id?.let { colId ->
                 scope.launch {
@@ -682,7 +696,7 @@ fun MediaDetailModal(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(340.dp)
+                                    .height(370.dp)
                             ) {
                                 AsyncImage(
                                     model = d.backdropUrl("w1280") ?: d.posterUrl("w500"),
@@ -793,6 +807,107 @@ fun MediaDetailModal(
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
+                                        }
+
+                                        val rel = upcomingRelease
+                                        if (rel != null) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                modifier = Modifier.horizontalScroll(rememberScrollState())
+                                            ) {
+                                                val bannerBg = if (rel.isUnavailable) Color(0xFFB91C1C) else Color(0xFF52D11B)
+                                                val bannerFg = if (rel.isUnavailable) Color.White else Color(0xFFE10600)
+                                                val bannerText = when {
+                                                    rel.isUnavailable -> "Pas de source"
+                                                    type == "tv" -> "Sortie France : ${rel.fullLabel}"
+                                                    rel.isEstimated -> "Sortie numérique France estimée : ${rel.fullLabel}"
+                                                    else -> "Sortie numérique France : ${rel.fullLabel}"
+                                                }
+                                                Box(
+                                                    modifier = Modifier
+                                                        .background(bannerBg, RoundedCornerShape(6.dp))
+                                                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                                                ) {
+                                                    Text(
+                                                        text = bannerText,
+                                                        color = bannerFg,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        fontSize = 11.5.sp,
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                                if (rel.isUnavailable) {
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .tvFocusable(
+                                                                shape = RoundedCornerShape(6.dp),
+                                                                unfocusedBorderColor = GrinchColors.Accent.copy(alpha = 0.6f),
+                                                                onClick = {
+                                                                    viewModel.openRequest(
+                                                                        RequestModalTarget(
+                                                                            type = type,
+                                                                            id = d.id,
+                                                                            title = d.displayTitle,
+                                                                            year = d.releaseYear,
+                                                                            posterPath = d.poster_path,
+                                                                            seasonNumber = if (type == "tv") selectedSeason else null,
+                                                                            releaseDateFr = rel.iso
+                                                                        )
+                                                                    )
+                                                                }
+                                                            )
+                                                            .background(Color(0xFF1A2B16), RoundedCornerShape(6.dp))
+                                                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                                    ) {
+                                                        Icon(Icons.Rounded.Send, contentDescription = null, tint = Color(0xFF8FD95D), modifier = Modifier.size(13.dp))
+                                                        Text(
+                                                            text = "Demander l'ajout",
+                                                            color = Color(0xFF8FD95D),
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            fontSize = 11.5.sp,
+                                                            maxLines = 1
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        val qInfo = camHdInfo
+                                        if (type == "movie" && qInfo != null) {
+                                            val isHd = qInfo.phase == "hd"
+                                            val qBg = if (isHd) Color(0xE6122010) else Color(0xE61D1A10)
+                                            val qBorder = if (isHd) Color(0xFF2F5B26) else Color(0xFF594B21)
+                                            val qBadgeColor = if (isHd) Color(0xFF74D338) else Color(0xFFE3B341)
+                                            val qSepColor = if (isHd) Color(0xFF4D7544) else Color(0xFF8F8460)
+                                            val qDetailColor = if (isHd) Color(0xFFD8F3C6) else Color(0xFFF6E3A8)
+                                            Row(
+                                                modifier = Modifier
+                                                    .background(qBg, RoundedCornerShape(6.dp))
+                                                    .border(1.dp, qBorder, RoundedCornerShape(6.dp))
+                                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                                                    .horizontalScroll(rememberScrollState()),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = qInfo.badgeLabel.uppercase(Locale.FRANCE),
+                                                    color = qBadgeColor,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 11.sp,
+                                                    maxLines = 1
+                                                )
+                                                Text(text = "·", color = qSepColor, fontSize = 11.sp)
+                                                Text(
+                                                    text = qInfo.detailLabel,
+                                                    color = qDetailColor,
+                                                    fontWeight = FontWeight.Medium,
+                                                    fontSize = 11.sp,
+                                                    maxLines = 1
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -910,34 +1025,6 @@ fun MediaDetailModal(
                                             Icon(Icons.Rounded.Movie, contentDescription = null, tint = GrinchColors.TextPrimary, modifier = Modifier.size(18.dp))
                                             Text("Bande-annonce", color = GrinchColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                                         }
-                                    }
-
-                                    // Discord Request button
-                                    Row(
-                                        modifier = Modifier
-                                            .tvFocusable(
-                                                shape = RoundedCornerShape(9.dp),
-                                                unfocusedBorderColor = GrinchColors.BorderLight,
-                                                onClick = {
-                                                    viewModel.openRequest(
-                                                        RequestModalTarget(
-                                                            type = type,
-                                                            id = d.id,
-                                                            title = d.displayTitle,
-                                                            year = d.releaseYear,
-                                                            posterPath = d.poster_path,
-                                                            seasonNumber = if (type == "tv") selectedSeason else null
-                                                        )
-                                                    )
-                                                }
-                                            )
-                                            .background(GrinchColors.SurfaceElevated, RoundedCornerShape(9.dp))
-                                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Icon(Icons.Rounded.Send, contentDescription = null, tint = GrinchColors.AccentBright, modifier = Modifier.size(16.dp))
-                                        Text("Demander", color = GrinchColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                                     }
                                 }
 

@@ -275,15 +275,19 @@ export function LiveTvView({
     };
   }, [playerOpen, onPlayerOpenChange]);
 
+  const overlayVisibleRef = useRef(true);
+
+  useEffect(() => {
+    overlayVisibleRef.current = overlayVisible;
+  }, [overlayVisible]);
+
   const scheduleHideOverlay = useCallback(() => {
     if (hideTimerRef.current !== null) {
       window.clearTimeout(hideTimerRef.current);
     }
     hideTimerRef.current = window.setTimeout(() => {
-      if (!hoveringOverlayRef.current) {
-        setOverlayVisible(false);
-      }
-    }, 3600);
+      setOverlayVisible(false);
+    }, 3500);
   }, []);
 
   const revealOverlay = useCallback(() => {
@@ -929,7 +933,7 @@ export function LiveTvView({
       }
 
       const overlayActive =
-        overlayVisible || !playing || Boolean(streamError) || drawerOpen || fluxDrawerOpen;
+        overlayVisibleRef.current || !playing || Boolean(streamError) || drawerOpen || fluxDrawerOpen;
 
       if (
         e.key === 'ArrowUp' ||
@@ -992,7 +996,6 @@ export function LiveTvView({
     playerOpen,
     drawerOpen,
     fluxDrawerOpen,
-    overlayVisible,
     playing,
     streamError,
     closePlayer,
@@ -1025,10 +1028,7 @@ export function LiveTvView({
 
   const onOverlayEnter = () => {
     hoveringOverlayRef.current = true;
-    setOverlayVisible(true);
-    if (hideTimerRef.current !== null) {
-      window.clearTimeout(hideTimerRef.current);
-    }
+    revealOverlay();
   };
 
   const onOverlayLeave = () => {
@@ -1317,9 +1317,6 @@ export function LiveTvView({
           ref={playerWrapperRef}
           tabIndex={-1}
           onMouseMove={revealOverlay}
-          onFocusCapture={() => {
-            if (keepOverlayOpen) revealOverlay();
-          }}
           onMouseLeave={() => {
             hoveringOverlayRef.current = false;
             scheduleHideOverlay();

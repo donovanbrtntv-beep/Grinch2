@@ -179,16 +179,19 @@ export function CinemaPlayer({
   const [moviezAvailable, setMoviezAvailable] = useState<boolean | null>(null);
   const [nyxoraAvailable, setNyxoraAvailable] = useState<boolean | null>(null);
   const [controlsVisible, setControlsVisible] = useState(true);
+  const controlsVisibleRef = useRef(true);
+
+  useEffect(() => {
+    controlsVisibleRef.current = controlsVisible;
+  }, [controlsVisible]);
 
   const scheduleHide = useCallback(() => {
     if (hideTimerRef.current !== null) {
       window.clearTimeout(hideTimerRef.current);
     }
     hideTimerRef.current = window.setTimeout(() => {
-      if (!hoveringControlsRef.current) {
-        setControlsVisible(false);
-      }
-    }, 4000);
+      setControlsVisible(false);
+    }, 3500);
   }, []);
 
   const revealControls = useCallback(() => {
@@ -379,7 +382,7 @@ export function CinemaPlayer({
         e.key === 'ArrowLeft' ||
         e.key === 'ArrowRight'
       ) {
-        if (!controlsVisible) {
+        if (!controlsVisibleRef.current) {
           e.preventDefault();
           revealControls();
           window.requestAnimationFrame(() => {
@@ -406,11 +409,6 @@ export function CinemaPlayer({
           else if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current);
           return next;
         });
-      }
-    };
-    const onWindowBlur = () => {
-      if (document.activeElement?.tagName === 'IFRAME') {
-        revealControls();
       }
     };
     const onVisibilityChange = () => {
@@ -521,7 +519,6 @@ export function CinemaPlayer({
 
     document.addEventListener('keydown', onKey, true);
     document.addEventListener('visibilitychange', onVisibilityChange);
-    window.addEventListener('blur', onWindowBlur);
     window.addEventListener('message', onMessage);
 
     return () => {
@@ -534,13 +531,11 @@ export function CinemaPlayer({
       }
       document.removeEventListener('keydown', onKey, true);
       document.removeEventListener('visibilitychange', onVisibilityChange);
-      window.removeEventListener('blur', onWindowBlur);
       window.removeEventListener('message', onMessage);
     };
   }, [
     target,
     activeSource,
-    controlsVisible,
     onClose,
     revealControls,
     toggleFullscreen,
@@ -615,10 +610,7 @@ export function CinemaPlayer({
 
   const onControlsEnter = () => {
     hoveringControlsRef.current = true;
-    setControlsVisible(true);
-    if (hideTimerRef.current !== null) {
-      window.clearTimeout(hideTimerRef.current);
-    }
+    revealControls();
   };
 
   const onControlsLeave = () => {
@@ -648,9 +640,6 @@ export function CinemaPlayer({
           else if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current);
           return next;
         });
-      }}
-      onFocusCapture={() => {
-        if (controlsVisible) revealControls();
       }}
       className="fixed inset-0 z-50 h-full w-full bg-black overflow-hidden outline-none"
       role="dialog"

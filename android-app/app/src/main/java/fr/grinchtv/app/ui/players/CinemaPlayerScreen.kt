@@ -100,6 +100,7 @@ fun CinemaPlayerScreen(
     val availability = remember(target.id, target.season, target.episode) { mutableStateMapOf<PlayerSource, Boolean>() }
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var lastLoadedUrl by remember(target.id, target.season, target.episode) { mutableStateOf("") }
 
     // Check source availability in background
     LaunchedEffect(target.id, target.season, target.episode) {
@@ -126,19 +127,25 @@ fun CinemaPlayerScreen(
         }
     }
 
-    // Respond to TV remote OK / Menu toggle signal from MainActivity
+    // Respond to TV remote Menu/Info/Guide toggle signal from MainActivity
     LaunchedEffect(overlayToggleSignal) {
         if (overlayToggleSignal > 0) {
             overlayVisible = !overlayVisible
-            if (overlayVisible) interactionTick++
+            if (overlayVisible) {
+                interactionTick++
+            } else {
+                webViewRef?.requestFocus()
+            }
         }
     }
 
-    // Unconditional auto-hide after 3.8s on ALL Android devices (Mobile, Tablet, TV, Fire Stick)
+    // Unconditional auto-hide after 4s on ALL Android devices (Mobile, Tablet, TV, Fire Stick)
     LaunchedEffect(overlayVisible, interactionTick) {
+        viewModel.isCinemaOverlayVisible = overlayVisible
         if (overlayVisible) {
-            delay(3800L)
+            delay(4000L)
             overlayVisible = false
+            webViewRef?.requestFocus()
         }
     }
 
@@ -146,15 +153,21 @@ fun CinemaPlayerScreen(
         viewModel.buildCinemaSourceUrl(activeSource, target)
     }
 
-    // Reload WebView cleanly whenever activeSource changes
+    // Reload WebView cleanly ONLY when activeSource actually changes (avoid duplicate initial load)
     LaunchedEffect(sourceUrl) {
-        webViewRef?.loadUrl(sourceUrl)
-        overlayVisible = true
-        interactionTick++
+        val wv = webViewRef
+        if (wv != null && sourceUrl != lastLoadedUrl) {
+            lastLoadedUrl = sourceUrl
+            wv.stopLoading()
+            wv.loadUrl(sourceUrl)
+            overlayVisible = true
+            interactionTick++
+        }
     }
 
     DisposableEffect(Unit) {
         onDispose {
+            viewModel.isCinemaOverlayVisible = true
             runCatching {
                 webViewRef?.stopLoading()
                 webViewRef?.loadUrl("about:blank")
@@ -183,6 +196,7 @@ fun CinemaPlayerScreen(
                     settings.apply {
                         javaScriptEnabled = true
                         domStorageEnabled = true
+                        databaseEnabled = true
                         mediaPlaybackRequiresUserGesture = false
                         setSupportMultipleWindows(false)
                         javaScriptCanOpenWindowsAutomatically = false
@@ -191,7 +205,8 @@ fun CinemaPlayerScreen(
                         loadWithOverviewMode = true
                         allowFileAccess = false
                         allowContentAccess = false
-                        // Desktop Chrome UA drastically reduces HeiwaStream anti-bot 30s countdowns
+                        cacheMode = WebSettings.LOAD_DEFAULT
+                        // Desktop Chrome UA drastically reduces anti-bot countdowns across embeds
                         userAgentString = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
                     }
                     CookieManager.getInstance().setAcceptCookie(true)
@@ -225,48 +240,82 @@ fun CinemaPlayerScreen(
                             val reqUrl = request?.url?.toString().orEmpty()
                             if (reqUrl.isEmpty()) return false
                             val lower = reqUrl.lowercase()
-                            if (lower.startsWith("intent:") || lower.startsWith("market:") || lower.startsWith("tg:")) {
+                            if (lower.startsWith("intent:") || lower.startsWith("market:") || lower.startsWith("tg:") || lower.startsWith("mailto:")) {
                                 return true
                             }
                             if (antiPopupEnabled && isAdUrl(reqUrl)) {
                                 return true
                             }
-                            // Allow local proxy, embeds, and internal navigation
-                            val host = request?.url?.host?.lowercase().orEmpty()
-                            val allowed = host == "127.0.0.1" ||
-                                host.contains("heiwa") ||
-                                host.contains("blinkflux") ||
-                                host.contains("moviez") ||
-                                host.contains("nyxora") ||
-                                host.contains("vidmoly") ||
-                                host.contains("voe") ||
-                                host.contains("uqload") ||
-                                host.contains("dood") ||
-                                host.contains("filemoon") ||
-                                host.contains("streamwish") ||
-                                host.contains("lulustream")
-                            return if (antiPopupEnabled && request?.isForMainFrame == true && !allowed) true else false
+                            // Only block obvious external redirects on main frame; allow video hosts & local proxy
+                            if (request?.isForMainFrame == true && antiPopupEnabled) {
+                                val host = request.url?.host?.lowercase().orEmpty()
+                                val isLocal = host == "127.0.0.1" || host == "localhost"
+                                val isKnownPlayer = host.contains("heiwa") ||
+                                    host.contains("blinkflux") ||
+                                    host.contains("moviez") ||
+                                    host.contains("nyxora") ||
+                                    host.contains("vidmoly") ||
+                                    host.contains("voe") ||
+                                    host.contains("uqload") ||
+                                    host.contains("dood") ||
+                                    host.contains("filemoon") ||
+                                    host.contains("streamwish") ||
+                                    host.contains("lulustream") ||
+                                    host.contains("vidsrc") ||
+                                    host.contains("vidlink") ||
+                                    host.contains("vidstack") ||
+                                    host.contains("bunny") ||
+                                    host.contains("cloudflare")
+                                val isDirectMedia = lower.contains(".m3u8") || lower.contains(".mp4") || lower.contains("/embed/") || lower.contains("/player")
+                                if (!isLocal && !isKnownPlayer && !isDirectMedia && !lower.startsWith(sourceUrl.lowercase())) {
+                                    return true
+                                }
+                            }
+                            return false
                         }
 
                         override fun onPageFinished(view: WebView?, url: String?) {
                             super.onPageFinished(view, url)
-                            if (antiPopupEnabled) {
-                                view?.evaluateJavascript(
-                                    "(function(){try{window.open=function(){return null;};window.alert=function(){};window.confirm=function(){return true;};}catch(e){}})();",
-                                    null
-                                )
-                            }
+                            view?.evaluateJavascript(
+                                """(function(){
+                                  try{
+                                    if(${antiPopupEnabled}){
+                                      window.open=function(){return null;};
+                                      window.alert=function(){};
+                                      window.confirm=function(){return true;};
+                                    }
+                                    if(!window.__grinchRemoteBound){
+                                      window.__grinchRemoteBound=true;
+                                      document.addEventListener('keydown',function(e){
+                                        if(e.key==='Enter'||e.key===' '||e.keyCode===13||e.keyCode===23||e.keyCode===66){
+                                          var v=document.querySelector('video');
+                                          if(v){
+                                            if(v.paused){v.play().catch(function(){});}
+                                            else{v.pause();}
+                                            e.preventDefault();
+                                            return;
+                                          }
+                                          var btn=document.querySelector('button[aria-label*="Play" i],button[aria-label*="Lire" i],.vds-play-button,.plyr__control--overlaid,.jw-icon-display,.play-btn,#play-btn');
+                                          if(btn){btn.click();e.preventDefault();}
+                                        }
+                                      },true);
+                                    }
+                                  }catch(e){}
+                                })();""",
+                                null
+                            )
                         }
                     }
 
                     webViewRef = this
+                    lastLoadedUrl = sourceUrl
                     loadUrl(sourceUrl)
                 }
             },
             modifier = Modifier.fillMaxSize()
         )
 
-        // When overlay is hidden, keep a slim transparent wake zone at the top so touch users can always bring it back
+        // When overlay is hidden, keep a slim transparent wake zone at the top so touch/air-mouse users can always bring it back
         if (!overlayVisible) {
             Box(
                 modifier = Modifier

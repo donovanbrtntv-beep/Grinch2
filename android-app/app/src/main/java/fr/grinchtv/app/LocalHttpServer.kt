@@ -922,16 +922,19 @@ document.addEventListener('DOMContentLoaded',purgeInjectedAds);
     }
 
     private fun isAllowedBlinkFluxExternalScript(src: String, allowedOrigin: String): Boolean {
+        if (adHostRe.containsMatchIn(src)) return false
         val originHost = allowedOrigin.toHttpUrlOrNull()?.host?.lowercase(Locale.US) ?: return false
         val resolved = (allowedOrigin.toHttpUrlOrNull()?.resolve(src) ?: src.toHttpUrlOrNull()) ?: return false
         val host = resolved.host.lowercase(Locale.US)
-        val ok = host == "cdn.vidstack.io" || host.endsWith(".cdn.vidstack.io") ||
+        return host == "cdn.vidstack.io" || host.endsWith(".cdn.vidstack.io") ||
             host == "cdn.jsdelivr.net" || host.endsWith(".cdn.jsdelivr.net") ||
+            host == "cdnjs.cloudflare.com" || host == "unpkg.com" ||
+            host == "vjs.zencdn.net" ||
             host == originHost || host.endsWith(".$originHost")
-        return ok && !adHostRe.containsMatchIn(src)
     }
 
     private fun sanitizeBlinkFluxHtml(html: String, origin: String): String {
+        val inlineAdRe = Regex("(?:triggerSmartlink|openTaggedSmartlink|PLAYER_SMARTLINK|pgo99|adsterra|popads|popcash|monetag|propellerads|atOptions|Notification\\.requestPermission|PushManager|al5sm|acscdn|tsyndicate|magsrv)", RegexOption.IGNORE_CASE)
         var cleaned = scriptBlockRe.replace(html) { mr ->
             val attrs = mr.groupValues[1]
             val body = mr.groupValues[2]
@@ -940,7 +943,7 @@ document.addEventListener('DOMContentLoaded',purgeInjectedAds);
                 if (isAllowedBlinkFluxExternalScript(srcMatch.groupValues[1], origin)) mr.value else ""
             } else {
                 val isPlayerScript = body.contains("ENCRYPTED_PAYLOAD") || body.contains("setupPlayer")
-                if (isPlayerScript && !adHostRe.containsMatchIn(attrs)) mr.value else ""
+                if (isPlayerScript || (!inlineAdRe.containsMatchIn(body) && !adHostRe.containsMatchIn(attrs))) mr.value else ""
             }
         }
 
@@ -1023,7 +1026,7 @@ document.addEventListener('DOMContentLoaded',purgeInjectedAds);
 
     private fun buildMoviezShieldScript(virtualPath: String): String {
         val hostsJson = Json.encodeToString(
-            listOf("api.moviez.ac", "moviez.ac", "cdn.jsdelivr.net", "www.gstatic.com", "image.tmdb.org")
+            listOf("api.moviez.ac", "moviez.ac", "cdn.jsdelivr.net", "cdnjs.cloudflare.com", "unpkg.com", "www.gstatic.com", "image.tmdb.org")
         )
         val vPathJson = Json.encodeToString(virtualPath)
         return """<script>(function(){
@@ -1149,16 +1152,17 @@ document.addEventListener('DOMContentLoaded',purgeInjectedAds);
     }
 
     private fun sanitizeMoviezHtml(html: String, virtualPath: String): String {
+        val inlineAdRe = Regex("(?:fozekikikiminu|essencereferencetummy|plausible|pgo99|adsterra|popads|popcash|monetag|propellerads|atOptions|Notification\\.requestPermission|PushManager|al5sm|acscdn|tsyndicate|magsrv)", RegexOption.IGNORE_CASE)
         var cleaned = scriptBlockRe.replace(html) { mr ->
             val attrs = mr.groupValues[1]
             val body = mr.groupValues[2]
             val srcMatch = scriptSrcRe.find(attrs)
             if (srcMatch != null) {
                 val s = srcMatch.groupValues[1]
-                if ((s.startsWith("/anime/static/") || s.startsWith("/player2/static/")) && !adHostRe.containsMatchIn(s)) {
+                if (!adHostRe.containsMatchIn(s) && !inlineAdRe.containsMatchIn(s)) {
                     mr.value
                 } else ""
-            } else if (body.contains("window.P2") && !body.contains("plausible")) {
+            } else if (body.contains("window.P2") || !inlineAdRe.containsMatchIn(body)) {
                 mr.value
             } else ""
         }
@@ -1920,7 +1924,8 @@ document.addEventListener('DOMContentLoaded',purgeInjectedAds);
     }
 
     private fun sanitizeNyxoraHtml(html: String, virtualPath: String): String {
-        val shield = """<script>(function(){try{window.open=function(){return null;};var N=function(){};N.permission='denied';N.requestPermission=function(){return Promise.resolve('denied');};Object.defineProperty(window,'Notification',{value:N,writable:false,configurable:false});}catch(e){}var A=['api.nyxora.tv','nyxora.tv','cdn.jsdelivr.net','www.gstatic.com','image.tmdb.org'];try{if(location.hostname)A.push(location.hostname.toLowerCase());}catch(e){}var R=/(?:popads|adsterra|monetag|acscdn|propellerads|popcash)/i;function ok(u){if(!u)return true;try{var s=String(u);if(s.indexOf('data:')===0||s.indexOf('blob:')===0)return true;var h=new URL(s,document.baseURI||location.href).hostname.toLowerCase();return A.some(function(a){return h===a||h.endsWith('.'+a);});}catch(e){return false;}}function blk(n){if(!n||!n.tagName)return false;var t=n.tagName.toUpperCase();if(t==='SCRIPT'){var s=String(n.src||'');if(s&&(!ok(s)||R.test(s)))return true;if(!s&&n.textContent&&R.test(n.textContent))return true;}if(t==='IFRAME'||t==='OBJECT'||t==='EMBED'){var i=String(n.src||'');if(!i||!ok(i))return true;}return false;}try{var oa=Node.prototype.appendChild;Node.prototype.appendChild=function(n){return blk(n)?n:oa.apply(this,arguments);};var oi=Node.prototype.insertBefore;Node.prototype.insertBefore=function(n){return blk(n)?n:oi.apply(this,arguments);};}catch(e){}setInterval(function(){try{var els=document.querySelectorAll('body > *');for(var i=0;i<els.length;i++){var e=els[i];if(!e||e.tagName==='SCRIPT'||e.tagName==='STYLE'||e.tagName==='LINK')continue;if(e.querySelector&&e.querySelector('video'))continue;var cs=getComputedStyle(e);if(cs.position==='fixed'||cs.position==='sticky'||parseInt(cs.zIndex||'0',10)>=1000||e.tagName==='IFRAME'||e.tagName==='INS')e.remove();}}catch(e){}},500);})();</script>"""
+        val vPathJson = Json.encodeToString(virtualPath)
+        val shield = """<script>(function(){try{var origR=History.prototype.replaceState;History.prototype.replaceState=function(s,t,u){if(typeof u==='string'&&u.indexOf('http')===0){try{var pu=new URL(u);u=location.origin+pu.pathname+pu.search+pu.hash;}catch(e){}}return origR.call(this,s,t,u);};history.replaceState(null,'',$vPathJson);}catch(e){}try{window.open=function(){return null;};window.alert=function(){return true;};window.confirm=function(){return true;};window.prompt=function(){return null;};var N=function(){};N.permission='denied';N.requestPermission=function(){return Promise.resolve('denied');};Object.defineProperty(window,'Notification',{value:N,writable:false,configurable:false});}catch(e){}var R=/(?:popads|adsterra|monetag|acscdn|propellerads|popcash|hilltopads|galaksion|rollerads|richads|clickadu|exoclick|juicyads|trafficjunky|tsyndicate|magsrv|al5sm|pgo99|plausible|googletagmanager|doubleclick|googlesyndication)/i;function blk(n){if(!n||!n.tagName)return false;var t=n.tagName.toUpperCase();if(t==='SCRIPT'){var s=String(n.src||'');if(s&&R.test(s))return true;if(!s&&n.textContent&&R.test(n.textContent))return true;}if(t==='IFRAME'||t==='OBJECT'||t==='EMBED'){var i=String(n.src||'');if(i&&R.test(i))return true;}return false;}try{var oa=Node.prototype.appendChild;Node.prototype.appendChild=function(n){return blk(n)?n:oa.apply(this,arguments);};var oi=Node.prototype.insertBefore;Node.prototype.insertBefore=function(n){return blk(n)?n:oi.apply(this,arguments);};}catch(e){}document.addEventListener('click',function(ev){try{var a=ev.target&&ev.target.closest?ev.target.closest('a'):null;if(a){var t=String(a.target||'').toLowerCase();var h=String(a.href||'');if(t==='_blank'||R.test(h)){ev.preventDefault();ev.stopImmediatePropagation();}}}catch(e){}},true);setInterval(function(){try{var els=document.querySelectorAll('body > *');for(var i=0;i<els.length;i++){var e=els[i];if(!e||e.tagName==='SCRIPT'||e.tagName==='STYLE'||e.tagName==='LINK')continue;if(e.querySelector&&e.querySelector('video, iframe'))continue;var cs=getComputedStyle(e);if(e.tagName==='INS'||(e.id&&/ad|pop|banner/i.test(e.id))){e.remove();}}}catch(e){}},800);})();</script>"""
         val injection = """<meta name="referrer" content="no-referrer"><base href="https://api.nyxora.tv/">$shield${buildProxyVideoTrackerScript()}"""
         val headMatch = headOpenRe.find(html)
         return if (headMatch != null) {

@@ -3,8 +3,6 @@ package fr.grinchtv.app.ui.theme
 import android.app.UiModeManager
 import android.content.Context
 import android.content.res.Configuration
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Indication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -22,7 +20,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -51,6 +48,8 @@ object GrinchColors {
 
     val Danger = Color(0xFFEF4444)
     val DangerSoft = Color(0x26EF4444)
+    val FocusRed = Color(0xFFFF2E2E)
+    val FocusRedSoft = Color(0x22FF2E2E)
     val Warning = Color(0xFFEAB308)
     val WarningSoft = Color(0x26EAB308)
     val Info = Color(0xFF38BDF8)
@@ -143,14 +142,14 @@ fun isTvDevice(context: Context): Boolean {
 }
 
 /**
- * Adds clean touch click + D-pad remote focus highlight (#7be03e border & subtle scale).
+ * Adds clean touch click + crisp instant D-pad remote focus highlight (red border, zero animation lag).
  * Works seamlessly across Android Mobile, Tablet, Android TV, Google TV, and Fire Stick.
  */
 fun Modifier.tvFocusable(
     shape: Shape = RoundedCornerShape(10.dp),
-    focusedScale: Float = 1.04f,
-    focusedBorderWidth: Dp = 2.dp,
-    focusedBorderColor: Color = GrinchColors.AccentBright,
+    focusedScale: Float = 1f,
+    focusedBorderWidth: Dp = 2.5.dp,
+    focusedBorderColor: Color = GrinchColors.FocusRed,
     unfocusedBorderColor: Color = Color.Transparent,
     unfocusedBorderWidth: Dp = 1.dp,
     indication: Indication? = null,
@@ -159,14 +158,8 @@ fun Modifier.tvFocusable(
     onClick: () -> Unit
 ): Modifier = composed {
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (focused && enabled) focusedScale else 1f,
-        animationSpec = tween(durationMillis = 120),
-        label = "tvFocusScale"
-    )
     val interactionSource = remember { MutableInteractionSource() }
     this
-        .scale(scale)
         .clip(shape)
         .border(
             width = if (focused && enabled) focusedBorderWidth else unfocusedBorderWidth,
@@ -174,8 +167,10 @@ fun Modifier.tvFocusable(
             shape = shape
         )
         .onFocusChanged {
-            focused = it.isFocused
-            onFocusChange?.invoke(it.isFocused)
+            if (focused != it.isFocused) {
+                focused = it.isFocused
+                onFocusChange?.invoke(it.isFocused)
+            }
         }
         .clickable(
             enabled = enabled,

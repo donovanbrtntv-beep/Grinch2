@@ -151,6 +151,14 @@ class MainActivity : ComponentActivity() {
                         overlayToggleSignal++
                         return true
                     }
+                    KeyEvent.KEYCODE_DPAD_CENTER,
+                    KeyEvent.KEYCODE_ENTER,
+                    KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                        if (!viewModel.isTvOverlayVisible) {
+                            overlayToggleSignal++
+                            return true
+                        }
+                    }
                 }
             }
 

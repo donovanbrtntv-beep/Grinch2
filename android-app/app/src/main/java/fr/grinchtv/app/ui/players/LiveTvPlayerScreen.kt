@@ -155,6 +155,11 @@ fun LiveTvPlayerScreen(
         }
     }
 
+    // Keep MainActivity informed so OK/Enter always wakes the overlay when hidden
+    LaunchedEffect(overlayVisible, channelsDrawerOpen, fluxDrawerOpen) {
+        viewModel.isTvOverlayVisible = overlayVisible || channelsDrawerOpen || fluxDrawerOpen
+    }
+
     // Unconditional auto-hide after 3.8s on ALL devices (Mobile, Tablet, TV, Fire Stick)
     LaunchedEffect(overlayVisible, interactionTick, channelsDrawerOpen, fluxDrawerOpen) {
         if (overlayVisible && !channelsDrawerOpen && !fluxDrawerOpen) {
@@ -247,6 +252,7 @@ fun LiveTvPlayerScreen(
 
     DisposableEffect(Unit) {
         onDispose {
+            viewModel.isTvOverlayVisible = true
             exoPlayer.release()
         }
     }
@@ -282,7 +288,7 @@ fun LiveTvPlayerScreen(
             modifier = Modifier.fillMaxSize()
         )
 
-        // Full-screen tap/click toggle layer (works seamlessly on Mobile, Tablet, and mouse/air-mouse)
+        // Full-screen tap/click toggle layer (works reliably on Mobile, Tablet, TV air-mouse, and D-pad OK)
         Box(
             modifier = Modifier
                 .fillMaxSize()

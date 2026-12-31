@@ -349,7 +349,8 @@ data class IptvStreamSource(
     val url: String,
     val label: String,
     val rawName: String,
-    val qualityRank: Int
+    val qualityRank: Int,
+    val sourcePriority: Int = 2
 )
 
 data class IptvChannel(
@@ -360,11 +361,12 @@ data class IptvChannel(
     val group: String,
     val channelNumber: Int?,
     val url: String,
-    val streams: List<IptvStreamSource> = emptyList()
+    val streams: List<IptvStreamSource> = emptyList(),
+    val sourcePriority: Int = 2
 ) {
     val allStreams: List<IptvStreamSource>
         get() = if (streams.isNotEmpty()) streams else listOf(
-            IptvStreamSource("$id-flux-1", url, "Flux 1", name, 2)
+            IptvStreamSource("$id-flux-1", url, "Flux 1", name, 2, sourcePriority)
         )
 }
 
@@ -384,11 +386,44 @@ data class EpgNowNext(
     val progress: Float
 )
 
+data class EpgEveningPrograms(
+    val first: EpgProgramItem?,
+    val second: EpgProgramItem?
+)
+
 data class EpgGuideData(
     val updatedAt: Long,
     val byChannelId: Map<String, List<EpgProgramItem>>,
     val channelNameToId: Map<String, String>,
     val iconByChannelId: Map<String, String>
+)
+
+data class UpcomingReleaseInfo(
+    val iso: String,
+    val ribbonLabel: String,
+    val fullLabel: String,
+    val isDigital: Boolean = true,
+    val isFranceExact: Boolean = true,
+    val isEstimated: Boolean = false,
+    val isUnavailable: Boolean = false
+)
+
+data class MovieCamHdEstimate(
+    val phase: String, // "hd" | "mixed" | "cam" | "transition"
+    val confirmed: Boolean = false,
+    val startIso: String? = null,
+    val endIso: String? = null,
+    val badgeLabel: String,
+    val detailLabel: String,
+    val tooltip: String = ""
+)
+
+data class HeiwaAvailabilityInfo(
+    val available: Boolean,
+    val hauteQualite: Boolean? = null,
+    val qualityStatus: String? = null,
+    val hdLanguages: List<String> = emptyList(),
+    val camLanguages: List<String> = emptyList()
 )
 
 data class PlaybackTarget(

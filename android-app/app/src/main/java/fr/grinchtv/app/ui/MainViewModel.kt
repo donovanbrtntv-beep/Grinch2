@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import fr.grinchtv.app.UpdateStatus
 import fr.grinchtv.app.data.AppTab
+import fr.grinchtv.app.data.EpgEveningPrograms
 import fr.grinchtv.app.data.EpgGuideData
 import fr.grinchtv.app.data.EpgNowNext
 import fr.grinchtv.app.data.EpgProgramItem
@@ -14,6 +15,7 @@ import fr.grinchtv.app.data.IptvRepository
 import fr.grinchtv.app.data.IptvStreamSource
 import fr.grinchtv.app.data.LocalStore
 import fr.grinchtv.app.data.MediaDetailTarget
+import fr.grinchtv.app.data.MovieCamHdEstimate
 import fr.grinchtv.app.data.PlaybackTarget
 import fr.grinchtv.app.data.PlayerSource
 import fr.grinchtv.app.data.RequestModalTarget
@@ -28,6 +30,7 @@ import fr.grinchtv.app.data.TmdbMediaDetails
 import fr.grinchtv.app.data.TmdbPersonDetails
 import fr.grinchtv.app.data.TmdbRepository
 import fr.grinchtv.app.data.TmdbVideo
+import fr.grinchtv.app.data.UpcomingReleaseInfo
 import fr.grinchtv.app.data.WatchHistoryItem
 import fr.grinchtv.app.data.WatchlistItem
 import kotlinx.coroutines.Dispatchers
@@ -73,6 +76,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     @Volatile
     var localServerBaseUrl: String = ""
+    @Volatile
+    var isTvOverlayVisible: Boolean = true
+    @Volatile
+    var isCinemaOverlayVisible: Boolean = true
     var onCheckUpdateRequested: (() -> Unit)? = null
     var onDismissReleaseNotesRequested: (() -> Unit)? = null
 
@@ -443,6 +450,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun getTonightProgram(channel: IptvChannel, targetMs: Long): EpgProgramItem? =
         iptv.getTonightProgram(channel, _epgGuide.value, targetMs)
 
+    fun getEveningPrograms(channel: IptvChannel, nowMs: Long = System.currentTimeMillis()): EpgEveningPrograms =
+        iptv.getChannelEveningPrograms(channel, _epgGuide.value, nowMs)
+
     fun getChannelLogo(channel: IptvChannel): String =
         channel.logo.ifBlank { iptv.getChannelEpgLogo(channel, _epgGuide.value) }
 
@@ -772,6 +782,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun checkPlayerAvailability(source: PlayerSource, target: PlaybackTarget): Boolean =
         tmdb.checkAvailability(source, target, _streamConfig.value)
 
+    suspend fun resolveUpcomingRelease(details: TmdbMediaDetails, type: String): UpcomingReleaseInfo? =
+        runCatching { tmdb.resolveUpcomingFranceRelease(details, type, _streamConfig.value, localServerBaseUrl) }.getOrNull()
+
+    suspend fun resolveMovieCamHd(details: TmdbMediaDetails): MovieCamHdEstimate? =
+        runCatching { tmdb.resolveMovieCamHdEstimate(details, _streamConfig.value, localServerBaseUrl) }.getOrNull()
+
     suspend fun sendDiscordRequest(target: RequestModalTarget, note: String): Result<Unit> =
         tmdb.sendDiscordRequest(target, note)
 
@@ -786,7 +802,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val rawUrl = if (target.type == "movie") {
                     "$base/embed/movie/${target.id}"
                 } else {
-                    "$base/embed/tv/${target.id}/$s/$e"
+                    val sPad = s.toString().padStart(2, '0')
+                    val ePad = e.toString().padStart(2, '0')
+                    "$base/embed/tv/${target.id}/$sPad/$ePad"
                 }
                 if (target.lang == "vostfr") "$rawUrl?lang=vostfr" else rawUrl
             }

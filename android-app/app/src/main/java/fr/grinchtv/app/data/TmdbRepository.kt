@@ -17,8 +17,10 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -293,6 +295,429 @@ class TmdbRepository {
             }.getOrDefault(false)
 
             PlayerSource.NYXORA -> true
+        }
+    }
+
+    private data class RawReleaseDateRow(
+        val country: String,
+        val type: Int,
+        val iso: String
+    )
+
+    private val parisTz: TimeZone get() = TimeZone.getTimeZone("Europe/Paris")
+    private val utcTz: TimeZone get() = TimeZone.getTimeZone("UTC")
+
+    private fun todayFranceIso(): String =
+        SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = parisTz }.format(Date())
+
+    private fun parseIsoToUtcCal(iso: String): Calendar? {
+        val clean = iso.trim().take(10)
+        val m = Regex("""^(\d{4})-(\d{2})-(\d{2})$""").matchEntire(clean) ?: return null
+        val y = m.groupValues[1].toIntOrNull() ?: return null
+        val mo = m.groupValues[2].toIntOrNull() ?: return null
+        val d = m.groupValues[3].toIntOrNull() ?: return null
+        return Calendar.getInstance(utcTz).apply {
+            clear()
+            set(y, mo - 1, d, 12, 0, 0)
+        }
+    }
+
+    private fun formatUtcCalIso(cal: Calendar): String =
+        SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = utcTz }.format(cal.time)
+
+    private fun addDaysToIso(iso: String, days: Int): String {
+        val cal = parseIsoToUtcCal(iso) ?: return iso.take(10)
+        cal.add(Calendar.DAY_OF_MONTH, days)
+        return formatUtcCalIso(cal)
+    }
+
+    private fun addMonthsToIso(iso: String, months: Int): String {
+        val cal = parseIsoToUtcCal(iso) ?: return iso.take(10)
+        cal.add(Calendar.MONTH, months)
+        return formatUtcCalIso(cal)
+    }
+
+    private fun diffDaysFromTodayFR(iso: String): Int {
+        val target = parseIsoToUtcCal(iso) ?: return 0
+        val today = parseIsoToUtcCal(todayFranceIso()) ?: return 0
+        return Math.round((target.timeInMillis - today.timeInMillis) / 86_400_000.0).toInt()
+    }
+
+    private fun formatFranceDateCompact(iso: String): String {
+        val clean = iso.trim().take(10)
+        val m = Regex("""^(\d{4})-(\d{2})-(\d{2})$""").matchEntire(clean) ?: return clean
+        return "${m.groupValues[3]}/${m.groupValues[2]}/${m.groupValues[1]}"
+    }
+
+    private fun formatFranceDateFull(iso: String): String {
+        val cal = parseIsoToUtcCal(iso) ?: return iso.take(10)
+        return SimpleDateFormat("d MMMM yyyy", Locale.FRANCE).apply { timeZone = parisTz }.format(cal.time)
+    }
+
+    private fun getFranceAirDateIso(
+        airDate: String?,
+        originCountry: List<String>,
+        networks: List<TmdbNetwork>
+    ): String? {
+        val clean = airDate?.trim()?.take(10).orEmpty()
+        if (!Regex("""^\d{4}-\d{2}-\d{2}$""").matches(clean)) return null
+        val americas = setOf("US", "CA", "MX", "BR", "AR", "CO", "CL", "PE")
+        val euOrSimulcast = setOf(
+            "FR", "BE", "CH", "LU", "GB", "DE", "ES", "IT", "NL", "SE", "NO", "DK", "FI", "PT", "PL", "IE"
+        )
+        val globalSameDay = Regex("""\b(netflix|prime video|amazon|apple tv|disney\+|disney plus)\b""", RegexOption.IGNORE_CASE)
+        val usEveningNet = Regex(
+            """\b(hbo|max|showtime|starz|amc|fx|cbs|nbc|abc|fox|the cw|syfy|usa network|tnt|tbs|hulu|peacock|paramount\+|adult swim|comedy central|cartoon network)\b""",
+            RegexOption.IGNORE_CASE
+        )
+        val upper = originCountry.map { it.uppercase(Locale.US) }
+        val isLocalEu = upper.any { it in euOrSimulcast }
+        val isAmericas = upper.any { it in americas }
+        val netNames = networks.joinToString(" ") { it.name }
+        val isGlobalSameDay = globalSameDay.containsMatchIn(netNames)
+        val isUsEvening = usEveningNet.containsMatchIn(netNames)
+        return if (!isLocalEu && (isUsEvening || (isAmericas && !isGlobalSameDay))) {
+            addDaysToIso(clean, 1)
+        } else {
+            clean
+        }
+    }
+
+    private suspend fun fetchMovieReleaseDates(tmdbId: Int): List<RawReleaseDateRow>? =
+        runCatching {
+            val raw = get("movie/$tmdbId/release_dates")
+            val obj = json.parseToJsonElement(raw).jsonObject
+            val results = obj["results"]?.jsonArray ?: return@runCatching emptyList()
+            buildList {
+                for (el in results) {
+                    val countryObj = el.jsonObject
+                    val country = countryObj["iso_3166_1"]?.jsonPrimitive?.content.orEmpty()
+                    val rds = countryObj["release_dates"]?.jsonArray ?: continue
+                    for (rdEl in rds) {
+                        val rd = rdEl.jsonObject
+                        val type = rd["type"]?.jsonPrimitive?.content?.toIntOrNull() ?: continue
+                        val date = rd["release_date"]?.jsonPrimitive?.content?.take(10).orEmpty()
+                        if (Regex("""^\d{4}-\d{2}-\d{2}$""").matches(date)) {
+                            add(RawReleaseDateRow(country, type, date))
+                        }
+                    }
+                }
+            }
+        }.getOrNull()
+
+    private fun earliestRelease(rows: List<RawReleaseDateRow>, countries: List<String>, types: Set<Int>): String? =
+        rows.asSequence()
+            .filter { it.country in countries && it.type in types }
+            .map { it.iso }
+            .minOrNull()
+
+    private fun makeUpcomingRelease(iso: String, isFranceExact: Boolean, isEstimated: Boolean = false) =
+        UpcomingReleaseInfo(
+            iso = iso,
+            ribbonLabel = formatFranceDateCompact(iso),
+            fullLabel = formatFranceDateFull(iso),
+            isDigital = true,
+            isFranceExact = isFranceExact,
+            isEstimated = isEstimated,
+            isUnavailable = false
+        )
+
+    private fun makePassedRelease(iso: String, isFranceExact: Boolean, isEstimated: Boolean = false) =
+        UpcomingReleaseInfo(
+            iso = iso,
+            ribbonLabel = "Pas de source",
+            fullLabel = "Aucune source disponible",
+            isDigital = true,
+            isFranceExact = isFranceExact,
+            isEstimated = isEstimated,
+            isUnavailable = true
+        )
+
+    private fun pickBestMovieReleaseDate(
+        rows: List<RawReleaseDateRow>,
+        fallbackIso: String?
+    ): UpcomingReleaseInfo? {
+        val todayFR = todayFranceIso()
+        val frDigital = earliestRelease(rows, listOf("FR"), setOf(4))
+        val frPhysical = earliestRelease(rows, listOf("FR"), setOf(5))
+        val frTheatrical = earliestRelease(rows, listOf("FR"), setOf(3))
+            ?: earliestRelease(rows, listOf("FR"), setOf(2))
+
+        if (frDigital != null) {
+            return if (frDigital > todayFR) makeUpcomingRelease(frDigital, true, false)
+            else makePassedRelease(frDigital, true, false)
+        }
+        if (frPhysical != null) {
+            return if (frPhysical > todayFR) makeUpcomingRelease(frPhysical, true, false)
+            else makePassedRelease(frPhysical, true, false)
+        }
+        if (frTheatrical != null) {
+            val est = addMonthsToIso(frTheatrical, 4)
+            return if (est > todayFR) makeUpcomingRelease(est, true, true)
+            else makePassedRelease(est, true, true)
+        }
+        val intlDigital = earliestRelease(rows, listOf("BE", "CH", "GB", "US", "CA", "DE", "ES", "IT", "NL"), setOf(4))
+        if (intlDigital != null) {
+            return if (intlDigital > todayFR) makeUpcomingRelease(intlDigital, false, false)
+            else makePassedRelease(intlDigital, false, false)
+        }
+        val intlTheatrical = earliestRelease(rows, listOf("BE", "CH", "GB", "US"), setOf(3))
+        if (intlTheatrical != null) {
+            val est = addMonthsToIso(intlTheatrical, 4)
+            return if (est > todayFR) makeUpcomingRelease(est, false, true)
+            else makePassedRelease(est, false, true)
+        }
+        val cleanFallback = fallbackIso?.trim()?.take(10).orEmpty()
+        if (Regex("""^\d{4}-\d{2}-\d{2}$""").matches(cleanFallback)) {
+            if (cleanFallback > todayFR) return makeUpcomingRelease(cleanFallback, false, false)
+            val est = addMonthsToIso(cleanFallback, 4)
+            return if (est > todayFR) makeUpcomingRelease(est, false, true)
+            else makePassedRelease(est, false, true)
+        }
+        return null
+    }
+
+    private fun computeMovieCamHdEstimate(
+        rows: List<RawReleaseDateRow>,
+        fallbackIso: String?,
+        todayFR: String = todayFranceIso()
+    ): MovieCamHdEstimate? {
+        val usTheatrical = earliestRelease(rows, listOf("US"), setOf(3, 2))
+        val usDigital = earliestRelease(rows, listOf("US"), setOf(4, 5))
+        val frTheatrical = earliestRelease(rows, listOf("FR"), setOf(3, 2))
+        val frDigital = earliestRelease(rows, listOf("FR"), setOf(4, 5))
+        val cleanFallback = fallbackIso?.trim()?.take(10)?.takeIf { Regex("""^\d{4}-\d{2}-\d{2}$""").matches(it) }
+
+        val earliestTheatrical = listOfNotNull(frTheatrical, usTheatrical).minOrNull() ?: cleanFallback
+        if (earliestTheatrical == null || earliestTheatrical > todayFR) return null
+
+        val usEstimateIso = usDigital ?: usTheatrical?.let { addDaysToIso(it, 45) }
+        val frEstimateIso = frDigital ?: frTheatrical?.let { addMonthsToIso(it, 4) }
+
+        var startIso: String? = null
+        var endIso: String? = null
+        when {
+            usEstimateIso != null && frEstimateIso != null -> {
+                startIso = if (usEstimateIso <= frEstimateIso) usEstimateIso else frEstimateIso
+                endIso = if (usEstimateIso <= frEstimateIso) frEstimateIso else usEstimateIso
+            }
+            usEstimateIso != null || frEstimateIso != null -> {
+                startIso = usEstimateIso ?: frEstimateIso
+                endIso = startIso
+            }
+            cleanFallback != null -> {
+                startIso = addDaysToIso(cleanFallback, 45)
+                endIso = addMonthsToIso(cleanFallback, 4)
+            }
+        }
+        if (startIso == null || endIso == null) return null
+        if (todayFR >= endIso) return null
+
+        val parts = mutableListOf<String>()
+        if (usDigital != null) parts.add("Numérique US : ${formatFranceDateFull(usDigital)}")
+        else if (usTheatrical != null) parts.add("Cinéma US : ${formatFranceDateFull(usTheatrical)} (+45 j)")
+        if (frDigital != null) parts.add("Numérique FR : ${formatFranceDateFull(frDigital)}")
+        else if (frTheatrical != null) parts.add("Cinéma FR : ${formatFranceDateFull(frTheatrical)} (+4 mois)")
+        val tooltip = if (parts.isNotEmpty()) parts.joinToString(" · ") else "Estimation basée sur la date de sortie cinéma"
+
+        if (todayFR < startIso) {
+            val detailLabel = if (startIso == endIso) {
+                "HD estimée vers le ${formatFranceDateFull(startIso)}"
+            } else {
+                "HD estimée entre le ${formatFranceDateFull(startIso)} et le ${formatFranceDateFull(endIso)}"
+            }
+            return MovieCamHdEstimate(
+                phase = "cam",
+                confirmed = false,
+                startIso = startIso,
+                endIso = endIso,
+                badgeLabel = "Version CAM",
+                detailLabel = detailLabel,
+                tooltip = tooltip
+            )
+        }
+        return MovieCamHdEstimate(
+            phase = "transition",
+            confirmed = false,
+            startIso = startIso,
+            endIso = endIso,
+            badgeLabel = "HD possible (VO)",
+            detailLabel = "VF HD attendue vers le ${formatFranceDateFull(endIso)}",
+            tooltip = tooltip
+        )
+    }
+
+    suspend fun checkHeiwaInfo(
+        tmdbId: Int,
+        type: String,
+        config: StreamConfig,
+        localServerBaseUrl: String
+    ): HeiwaAvailabilityInfo = withContext(Dispatchers.IO) {
+        val local = localServerBaseUrl.trimEnd('/')
+        if (local.isNotEmpty()) {
+            val baseEnc = java.net.URLEncoder.encode(config.heiwaBaseUrl.trimEnd('/'), "UTF-8")
+            val fromLocal = runCatching {
+                val req = Request.Builder()
+                    .url("$local/api/heiwa/availability?type=$type&id=$tmdbId&base=$baseEnc&refresh=1")
+                    .header("Accept", "application/json")
+                    .build()
+                client.newCall(req).execute().use { r ->
+                    if (!r.isSuccessful) return@use null
+                    val obj = json.parseToJsonElement(r.body?.string().orEmpty()).jsonObject
+                    val available = obj["available"]?.jsonPrimitive?.booleanOrNull == true
+                    val hq = obj["hauteQualite"]?.jsonPrimitive?.booleanOrNull
+                    val qStatus = (obj["qualityStatus"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() && it != "null" }
+                    val hdLangs = obj["hdLanguages"]?.jsonArray?.mapNotNull { it.jsonPrimitive.content.takeIf(String::isNotBlank) }.orEmpty()
+                    val camLangs = obj["camLanguages"]?.jsonArray?.mapNotNull { it.jsonPrimitive.content.takeIf(String::isNotBlank) }.orEmpty()
+                    HeiwaAvailabilityInfo(
+                        available = available,
+                        hauteQualite = hq,
+                        qualityStatus = qStatus,
+                        hdLanguages = hdLangs,
+                        camLanguages = camLangs
+                    )
+                }
+            }.getOrNull()
+            if (fromLocal != null) return@withContext fromLocal
+        }
+
+        runCatching {
+            val base = config.heiwaBaseUrl.trimEnd('/')
+            val req = Request.Builder()
+                .url("$base/api/v1/media/$type/$tmdbId")
+                .header("Accept", "application/json")
+                .header("X-Requested-With", "heiwa-web")
+                .build()
+            client.newCall(req).execute().use { r ->
+                if (!r.isSuccessful) return@use HeiwaAvailabilityInfo(available = false)
+                val obj = json.parseToJsonElement(r.body?.string().orEmpty()).jsonObject
+                val hasLinks = obj["hasLinks"]?.jsonPrimitive?.booleanOrNull == true
+                val hq = obj["hauteQualite"]?.jsonPrimitive?.booleanOrNull
+                    ?: obj["haute_qualite"]?.jsonPrimitive?.booleanOrNull
+                HeiwaAvailabilityInfo(
+                    available = hasLinks,
+                    hauteQualite = hq,
+                    qualityStatus = if (hasLinks && hq == true) "hd" else null
+                )
+            }
+        }.getOrDefault(HeiwaAvailabilityInfo(available = false))
+    }
+
+    suspend fun resolveUpcomingFranceRelease(
+        details: TmdbMediaDetails,
+        type: String,
+        config: StreamConfig,
+        localServerBaseUrl: String
+    ): UpcomingReleaseInfo? {
+        val todayFR = todayFranceIso()
+        val baseDate = (if (type == "tv") details.first_air_date else details.release_date)?.trim()?.take(10).orEmpty()
+
+        val dateInfo: UpcomingReleaseInfo? = if (type == "movie") {
+            if (Regex("""^\d{4}-\d{2}-\d{2}$""").matches(baseDate) && diffDaysFromTodayFR(baseDate) < -240) {
+                makePassedRelease(baseDate, isFranceExact = false, isEstimated = false)
+            } else {
+                val rows = fetchMovieReleaseDates(details.id)
+                if (rows == null) {
+                    if (Regex("""^\d{4}-\d{2}-\d{2}$""").matches(baseDate)) {
+                        val est = addMonthsToIso(baseDate, 4)
+                        if (est > todayFR) makeUpcomingRelease(est, false, true)
+                        else makePassedRelease(est, false, true)
+                    } else null
+                } else {
+                    pickBestMovieReleaseDate(rows, baseDate)
+                }
+            }
+        } else {
+            if (!Regex("""^\d{4}-\d{2}-\d{2}$""").matches(baseDate)) {
+                null
+            } else if (diffDaysFromTodayFR(baseDate) < -2) {
+                makePassedRelease(baseDate, isFranceExact = true, isEstimated = false)
+            } else {
+                val frIso = getFranceAirDateIso(details.first_air_date ?: baseDate, details.origin_country, details.networks)
+                if (frIso != null) {
+                    if (frIso > todayFR) makeUpcomingRelease(frIso, true, false)
+                    else makePassedRelease(frIso, true, false)
+                } else null
+            }
+        }
+
+        if (dateInfo == null) return null
+
+        val target = PlaybackTarget(
+            id = details.id,
+            type = type,
+            title = details.displayTitle,
+            season = 1,
+            episode = 1
+        )
+        val hasHeiwa = checkHeiwaInfo(details.id, type, config, localServerBaseUrl).available
+        if (hasHeiwa) return null
+        val hasBlink = checkAvailability(PlayerSource.BLINKFLUX, target, config)
+        if (hasBlink) return null
+        val hasMoviez = checkAvailability(PlayerSource.MOVIEZ, target, config)
+        if (hasMoviez) return null
+
+        return dateInfo
+    }
+
+    suspend fun resolveMovieCamHdEstimate(
+        details: TmdbMediaDetails,
+        config: StreamConfig,
+        localServerBaseUrl: String
+    ): MovieCamHdEstimate? {
+        val todayFR = todayFranceIso()
+        val baseDate = details.release_date?.trim()?.take(10).orEmpty()
+        val rows = fetchMovieReleaseDates(details.id).orEmpty()
+        val heiwaInfo = checkHeiwaInfo(details.id, "movie", config, localServerBaseUrl)
+        val dateEstimate = computeMovieCamHdEstimate(rows, baseDate, todayFR)
+
+        return when {
+            heiwaInfo.available && heiwaInfo.qualityStatus == "hd" -> {
+                val langsText = heiwaInfo.hdLanguages.joinToString(", ")
+                val isRecentOrWindow = dateEstimate != null ||
+                    !Regex("""^\d{4}-\d{2}-\d{2}$""").matches(baseDate) ||
+                    diffDaysFromTodayFR(baseDate) >= -240
+                if (!isRecentOrWindow) null else MovieCamHdEstimate(
+                    phase = "hd",
+                    confirmed = true,
+                    badgeLabel = "HD disponible",
+                    detailLabel = if (langsText.isNotBlank()) "HeiwaStream · $langsText" else "Version HD confirmée sur HeiwaStream",
+                    tooltip = if (dateEstimate != null) "Version HD déjà disponible sur HeiwaStream (${dateEstimate.tooltip})" else "Version HD confirmée en temps réel sur HeiwaStream"
+                )
+            }
+            heiwaInfo.available && heiwaInfo.qualityStatus == "mixed" -> {
+                val parts = mutableListOf<String>()
+                if (heiwaInfo.hdLanguages.isNotEmpty()) parts.add("HD : ${heiwaInfo.hdLanguages.joinToString(", ")}")
+                if (heiwaInfo.camLanguages.isNotEmpty()) parts.add("CAM : ${heiwaInfo.camLanguages.joinToString(", ")}")
+                dateEstimate?.endIso?.let { parts.add("HD complète vers le ${formatFranceDateFull(it)}") }
+                MovieCamHdEstimate(
+                    phase = "mixed",
+                    confirmed = true,
+                    startIso = dateEstimate?.startIso,
+                    endIso = dateEstimate?.endIso,
+                    badgeLabel = "HD partielle",
+                    detailLabel = parts.joinToString(" · ").ifBlank { "Certaines versions encore en CAM sur HeiwaStream" },
+                    tooltip = dateEstimate?.tooltip ?: "Qualité mixte détectée en temps réel sur HeiwaStream"
+                )
+            }
+            heiwaInfo.available && heiwaInfo.qualityStatus == "cam" -> {
+                val camText = if (heiwaInfo.camLanguages.isNotEmpty()) " (${heiwaInfo.camLanguages.joinToString(", ")})" else ""
+                val isTransition = dateEstimate?.phase == "transition"
+                MovieCamHdEstimate(
+                    phase = "cam",
+                    confirmed = true,
+                    startIso = dateEstimate?.startIso,
+                    endIso = dateEstimate?.endIso,
+                    badgeLabel = "Version CAM",
+                    detailLabel = when {
+                        dateEstimate != null && isTransition -> "Toujours CAM$camText · ${dateEstimate.detailLabel}"
+                        dateEstimate != null -> dateEstimate.detailLabel
+                        else -> "Confirmé CAM sur HeiwaStream$camText"
+                    },
+                    tooltip = dateEstimate?.tooltip ?: "Confirmé CAM en temps réel sur HeiwaStream$camText"
+                )
+            }
+            else -> dateEstimate
         }
     }
 

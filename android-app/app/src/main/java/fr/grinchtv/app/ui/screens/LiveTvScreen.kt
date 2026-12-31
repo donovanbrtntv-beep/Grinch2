@@ -261,7 +261,7 @@ fun LiveTvScreen(
                         isFavorite = favorites.contains(ch.id),
                         tonightMode = tonightMode,
                         nowNext = viewModel.getNowNext(ch, nowMs),
-                        tonightProg = if (tonightMode) viewModel.getTonightProgram(ch, tonightTargetMs) else null,
+                        evening = if (tonightMode) viewModel.getEveningPrograms(ch, tonightTargetMs) else null,
                         onOpen = { viewModel.selectChannel(ch, openFullscreen = true) },
                         onToggleFav = { viewModel.toggleTvFavorite(ch.id) }
                     )
@@ -278,7 +278,7 @@ private fun ChannelCard(
     isFavorite: Boolean,
     tonightMode: Boolean,
     nowNext: fr.grinchtv.app.data.EpgNowNext,
-    tonightProg: fr.grinchtv.app.data.EpgProgramItem?,
+    evening: fr.grinchtv.app.data.EpgEveningPrograms?,
     onOpen: () -> Unit,
     onToggleFav: () -> Unit
 ) {
@@ -337,23 +337,75 @@ private fun ChannelCard(
         }
 
         if (tonightMode) {
-            if (tonightProg != null) {
-                Text(
-                    text = "Ce soir ${formatEpgTime(tonightProg.start)} · ${tonightProg.title}",
-                    color = GrinchColors.AccentBright,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (tonightProg.description.isNotBlank()) {
-                    Text(
-                        text = tonightProg.description,
-                        color = GrinchColors.TextSecondary,
-                        fontSize = 10.5.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
+            val first = evening?.first
+            val second = evening?.second
+            if (first != null || second != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    first?.let { prog ->
+                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "1re partie",
+                                    color = GrinchColors.AccentBright,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = formatEpgTime(prog.start),
+                                    color = GrinchColors.AccentBright,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Text(
+                                text = prog.title,
+                                color = GrinchColors.TextPrimary,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    second?.let { prog ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(GrinchColors.SurfaceElevated, RoundedCornerShape(6.dp))
+                                .padding(horizontal = 7.dp, vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(1.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "2e partie",
+                                    color = GrinchColors.TextSecondary,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = formatEpgTime(prog.start),
+                                    color = GrinchColors.TextSecondary,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            Text(
+                                text = prog.title,
+                                color = GrinchColors.TextSecondary,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
             } else {
                 Text("Programme du soir non renseigné", color = GrinchColors.TextMuted, fontSize = 11.sp)

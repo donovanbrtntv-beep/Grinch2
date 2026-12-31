@@ -157,7 +157,7 @@ object BouyguesSorter {
 
     private val byKey: Map<String, Pair<Double, String>> = defs.associate { (k, num, label) -> k to (num to label) }
 
-    private val stripTagsRe = Regex("\\b(fhd|uhd|4k|hd|sd|hevc|h265|h264|vip|raw|backup|alt|fr|france|french|multisub|multi)\\b", RegexOption.IGNORE_CASE)
+    private val stripTagsRe = Regex("\\b(fhd|uhd|4k|hd|sd|hevc|h265|h264|vip|raw|backup|alt|fr|france|french|multisub|multi|geo|blocked|not\\s*24\\s*7|720p|1080p|576p|480p|2160p)\\b", RegexOption.IGNORE_CASE)
     private val parensRe = Regex("\\s*\\([^)]*\\)\\s*")
     private val bracketsRe = Regex("\\s*\\[[^]]*]\\s*")
     private val nonAlnumPlus = Regex("[^a-z0-9+]")
@@ -165,11 +165,16 @@ object BouyguesSorter {
 
     fun normalizeChannelKey(raw: String): String {
         val noDiacritics = Normalizer.normalize(raw.lowercase(), Normalizer.Form.NFD).replace(diacriticsRe, "")
-        val stripped = noDiacritics
+        // Handle "France 2", "France 3", "France 4", "France 5", "France 24" BEFORE stripping standalone "france"
+        val protectedFrance = noDiacritics
+            .replace(Regex("\\bfrance\\s*(24|2|3|4|5)\\b"), "france__$1")
+            .replace(Regex("\\bfrance\\s*info\\b"), "franceinfo")
+        val stripped = protectedFrance
             .replace(parensRe, " ")
             .replace(bracketsRe, " ")
             .replace(Regex("^fr\\s*[:|\\-]\\s*"), "")
             .replace(stripTagsRe, " ")
+            .replace("france__", "france")
             .replace("plus", "+")
         return stripped.replace(nonAlnumPlus, "")
     }
@@ -185,12 +190,30 @@ object BouyguesSorter {
         }
     }
 
-    fun getGroupInfo(name: String): Triple<String, Double?, String> {
+    private fun lookupMatch(name: String, tvgId: String = ""): Pair<Double, String>? {
         val key = normalizeChannelKey(name)
-        val match = byKey[key]
-        if (match != null) {
-            return Triple(key, match.first, match.second)
+        byKey[key]?.let { return it }
+        // Try tvg-id prefix before '@' or '.'
+        if (tvgId.isNotBlank()) {
+            val baseTvg = tvgId.substringBefore('@').substringBefore('.').trim()
+            val tvgKey = normalizeChannelKey(baseTvg)
+            if (tvgKey.isNotEmpty()) {
+                byKey[tvgKey]?.let { return it }
+            }
         }
+        // Handle common spaced variants like "tf 1" -> "tf1", "m 6" -> "m6"
+        val compact = key.replace("+", "")
+        byKey[compact]?.let { return it }
+        return null
+    }
+
+    fun getGroupInfo(name: String, tvgId: String = ""): Triple<String, Double?, String> {
+        val match = lookupMatch(name, tvgId)
+        if (match != null) {
+            val canonicalKey = "bouygues-${match.first}"
+            return Triple(canonicalKey, match.first, match.second)
+        }
+        val key = normalizeChannelKey(name)
         val cleanName = name.replace(parensRe, " ").replace(bracketsRe, " ").trim().ifEmpty { name }
         return Triple(key.ifEmpty { cleanName.lowercase() }, null, cleanName)
     }
@@ -198,52 +221,64 @@ object BouyguesSorter {
     fun sortAndDedupe(rawChannels: List<IptvChannel>): List<IptvChannel> {
         val grouped = LinkedHashMap<String, MutableList<IptvChannel>>()
         for (ch in rawChannels) {
-            val (key, _, _) = getGroupInfo(ch.name)
-            grouped.getOrPut(key) { mutableListOf() }.add(ch)
+            val (groupKey, _, _) = getGroupInfo(ch.name, ch.tvgId)
+            grouped.getOrPut(groupKey) { mutableListOf() }.add(ch)
         }
 
         val out = mutableListOf<IptvChannel>()
-        for ((key, group) in grouped) {
-            val (_, bouyguesNum, displayName) = getGroupInfo(group.first().name)
+        for ((groupKey, group) in grouped) {
+            val firstOrdered = group.sortedWith(
+                compareBy<IptvChannel> { it.sourcePriority }
+                    .thenByDescending { getQualityRank(it.name) }
+            )
+            val (_, bouyguesNum, displayName) = getGroupInfo(firstOrdered.first().name, firstOrdered.first().tvgId)
             val seenUrls = LinkedHashSet<String>()
             val streams = mutableListOf<IptvStreamSource>()
-            for (item in group.sortedByDescending { getQualityRank(it.name) }) {
-                if (seenUrls.add(item.url)) {
+            for (item in firstOrdered) {
+                val normalizedUrl = item.url.trim().trimEnd('/')
+                if (seenUrls.add(normalizedUrl)) {
+                    val srcTag = when (item.sourcePriority) {
+                        0 -> "iptv-org"
+                        1 -> "Playlist"
+                        else -> "Vavoo"
+                    }
                     streams.add(
                         IptvStreamSource(
-                            id = "$key-flux-${streams.size + 1}",
-                            url = item.url,
-                            label = "Flux ${streams.size + 1}",
+                            id = "$groupKey-flux-${streams.size + 1}",
+                            url = item.url.trim(),
+                            label = "Flux ${streams.size + 1} · $srcTag",
                             rawName = item.name,
-                            qualityRank = getQualityRank(item.name)
+                            qualityRank = getQualityRank(item.name),
+                            sourcePriority = item.sourcePriority
                         )
                     )
                 }
             }
-            val bestLogo = group.firstOrNull { it.logo.isNotBlank() }?.logo.orEmpty()
-            val bestTvgId = group.firstOrNull { it.tvgId.isNotBlank() }?.tvgId.orEmpty()
-            val bestGroup = group.first().group
+            val bestLogo = firstOrdered.firstOrNull { it.logo.isNotBlank() }?.logo.orEmpty()
+            val bestTvgId = firstOrdered.firstOrNull { it.tvgId.isNotBlank() }?.tvgId.orEmpty()
+            val bestGroup = firstOrdered.first().group
             out.add(
                 IptvChannel(
-                    id = bestTvgId.ifBlank { key },
+                    id = groupKey,
                     tvgId = bestTvgId,
                     name = displayName,
                     logo = bestLogo,
                     group = bestGroup,
-                    channelNumber = bouyguesNum?.toInt() ?: group.first().channelNumber,
+                    channelNumber = bouyguesNum?.toInt() ?: firstOrdered.first().channelNumber,
                     url = streams.first().url,
-                    streams = streams
+                    streams = streams,
+                    sourcePriority = firstOrdered.first().sourcePriority
                 )
             )
         }
 
         return out.sortedWith(
             compareBy<IptvChannel> {
-                val (_, num, _) = getGroupInfo(it.name)
+                val (_, num, _) = getGroupInfo(it.name, it.tvgId)
                 num ?: 10000.0
             }.thenBy { it.name.lowercase() }
         ).mapIndexed { idx, ch ->
-            val (_, num, _) = getGroupInfo(ch.name)
+            val (_, num, _) = getGroupInfo(ch.name, ch.tvgId)
             ch.copy(channelNumber = num?.toInt() ?: (idx + 1))
         }
     }

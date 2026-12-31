@@ -1,5 +1,6 @@
 package fr.grinchtv.app.ui.components
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -45,12 +46,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import fr.grinchtv.app.R
 import fr.grinchtv.app.data.AppTab
 import fr.grinchtv.app.data.SessionState
 import fr.grinchtv.app.data.TmdbMedia
@@ -71,24 +74,14 @@ fun GrinchLogo(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Box(
+        Image(
+            painter = painterResource(id = R.drawable.grinch_logo),
+            contentDescription = "GrinchTV",
+            contentScale = ContentScale.Crop,
             modifier = Modifier
-                .size(if (compact) 28.dp else 32.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(
-                    Brush.linearGradient(
-                        listOf(GrinchColors.AccentBright, GrinchColors.Accent)
-                    )
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Tv,
-                contentDescription = "GrinchTV",
-                tint = GrinchColors.OnAccent,
-                modifier = Modifier.size(if (compact) 17.dp else 19.dp)
-            )
-        }
+                .size(if (compact) 30.dp else 36.dp)
+                .clip(RoundedCornerShape(9.dp))
+        )
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = "Grinch",
