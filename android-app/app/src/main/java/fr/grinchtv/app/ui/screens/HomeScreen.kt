@@ -2,7 +2,6 @@ package fr.grinchtv.app.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,7 +18,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -42,6 +40,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -63,7 +63,8 @@ import java.util.Locale
 @Composable
 fun HomeScreen(
     viewModel: MainViewModel,
-    isWide: Boolean
+    isWide: Boolean,
+    primaryActionFocus: FocusRequester? = null
 ) {
     val home by viewModel.homeData.collectAsState()
     val history by viewModel.history.collectAsState()
@@ -219,12 +220,18 @@ fun HomeScreen(
                         }
 
                         Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Row(
                                 modifier = Modifier
+                                    .then(
+                                        if (primaryActionFocus != null) {
+                                            Modifier.focusRequester(primaryActionFocus)
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
                                     .tvFocusable(shape = RoundedCornerShape(9.dp), onClick = {
                                         viewModel.playMedia(
                                             PlaybackTarget(

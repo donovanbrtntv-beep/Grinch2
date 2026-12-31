@@ -3,7 +3,6 @@ package fr.grinchtv.app.ui.components
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,7 +19,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -46,11 +44,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -121,33 +128,70 @@ fun TopNavBar(
     activeTab: AppTab,
     session: SessionState?,
     isWide: Boolean,
+    showActionLabels: Boolean = isWide,
+    onMoveDown: (() -> Unit)? = null,
     onSelectTab: (AppTab) -> Unit,
     onOpenSearch: () -> Unit,
     onOpenSession: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
+    val focusManager = LocalFocusManager.current
+    val tabs = AppTab.entries
+    val tabRequesters = remember(tabs.size) { List(tabs.size) { FocusRequester() } }
+    val searchRequester = remember { FocusRequester() }
+    val sessionRequester = remember { FocusRequester() }
+    val settingsRequester = remember { FocusRequester() }
+
+    val moveDownAction: () -> Boolean = {
+        if (onMoveDown != null) {
+            onMoveDown()
+            true
+        } else {
+            focusManager.moveFocus(FocusDirection.Down)
+        }
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(GrinchColors.Background.copy(alpha = 0.94f))
-            .padding(horizontal = if (isWide) 24.dp else 14.dp, vertical = 10.dp),
+            .padding(horizontal = if (isWide) 20.dp else 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        GrinchLogo(compact = !isWide)
+        GrinchLogo(compact = !showActionLabels)
 
         if (isWide) {
-            Spacer(Modifier.width(24.dp))
+            Spacer(Modifier.width(if (showActionLabels) 20.dp else 12.dp))
             Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(if (showActionLabels) 6.dp else 3.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                AppTab.entries.forEach { tab ->
+                tabs.forEachIndexed { idx, tab ->
                     val selected = tab == activeTab
+                    val req = tabRequesters[idx]
                     Box(
                         modifier = Modifier
+                            .focusRequester(req)
+                            .onPreviewKeyEvent { ev ->
+                                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                when (ev.key) {
+                                    Key.DirectionLeft -> {
+                                        if (idx > 0) runCatching { tabRequesters[idx - 1].requestFocus() }
+                                        true
+                                    }
+                                    Key.DirectionRight -> {
+                                        if (idx < tabs.lastIndex) {
+                                            runCatching { tabRequesters[idx + 1].requestFocus() }
+                                        } else {
+                                            runCatching { searchRequester.requestFocus() }
+                                        }
+                                        true
+                                    }
+                                    Key.DirectionDown -> moveDownAction()
+                                    else -> false
+                                }
+                            }
                             .tvFocusable(
                                 shape = RoundedCornerShape(8.dp),
                                 focusedScale = 1.03f,
@@ -158,14 +202,18 @@ fun TopNavBar(
                                 if (selected) GrinchColors.AccentSoft else Color.Transparent,
                                 RoundedCornerShape(8.dp)
                             )
-                            .padding(horizontal = 13.dp, vertical = 8.dp)
+                            .padding(
+                                horizontal = if (showActionLabels) 12.dp else 8.dp,
+                                vertical = 8.dp
+                            )
                     ) {
                         Text(
-                            text = tab.label,
+                            text = if (!showActionLabels && tab == AppTab.TV) "TV" else tab.label,
                             color = if (selected) GrinchColors.AccentBright else GrinchColors.TextSecondary,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            fontSize = 13.sp,
-                            maxLines = 1
+                            fontSize = if (showActionLabels) 13.sp else 12.sp,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -174,11 +222,31 @@ fun TopNavBar(
             Spacer(Modifier.weight(1f))
         }
 
-        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.width(8.dp))
 
         // Search trigger button (opens native search modal WITHOUT auto-popup keyboard on TV)
         Row(
             modifier = Modifier
+                .focusRequester(searchRequester)
+                .onPreviewKeyEvent { ev ->
+                    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    when (ev.key) {
+                        Key.DirectionLeft -> {
+                            if (isWide) {
+                                runCatching { tabRequesters.last().requestFocus() }
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        Key.DirectionRight -> {
+                            runCatching { sessionRequester.requestFocus() }
+                            true
+                        }
+                        Key.DirectionDown -> moveDownAction()
+                        else -> false
+                    }
+                }
                 .tvFocusable(
                     shape = RoundedCornerShape(8.dp),
                     focusedScale = 1.04f,
@@ -186,7 +254,7 @@ fun TopNavBar(
                     onClick = onOpenSearch
                 )
                 .background(GrinchColors.Accent, RoundedCornerShape(8.dp))
-                .padding(horizontal = if (isWide) 14.dp else 10.dp, vertical = 7.dp),
+                .padding(horizontal = if (showActionLabels) 14.dp else 10.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
@@ -196,13 +264,14 @@ fun TopNavBar(
                 tint = GrinchColors.OnAccent,
                 modifier = Modifier.size(17.dp)
             )
-            if (isWide) {
+            if (showActionLabels) {
                 Text(
                     text = "Rechercher",
                     color = GrinchColors.OnAccent,
                     fontWeight = FontWeight.Bold,
                     fontSize = 13.sp,
-                    maxLines = 1
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }
@@ -212,13 +281,29 @@ fun TopNavBar(
         // Session button
         Row(
             modifier = Modifier
+                .focusRequester(sessionRequester)
+                .onPreviewKeyEvent { ev ->
+                    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    when (ev.key) {
+                        Key.DirectionLeft -> {
+                            runCatching { searchRequester.requestFocus() }
+                            true
+                        }
+                        Key.DirectionRight -> {
+                            runCatching { settingsRequester.requestFocus() }
+                            true
+                        }
+                        Key.DirectionDown -> moveDownAction()
+                        else -> false
+                    }
+                }
                 .tvFocusable(
                     shape = RoundedCornerShape(8.dp),
                     unfocusedBorderColor = if (session != null) GrinchColors.Accent.copy(alpha = 0.5f) else GrinchColors.BorderLight,
                     onClick = onOpenSession
                 )
                 .background(GrinchColors.SurfaceElevated, RoundedCornerShape(8.dp))
-                .padding(horizontal = if (isWide) 11.dp else 8.dp, vertical = 7.dp),
+                .padding(horizontal = if (showActionLabels) 11.dp else 8.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
@@ -228,13 +313,14 @@ fun TopNavBar(
                 tint = if (session != null) GrinchColors.AccentBright else GrinchColors.TextSecondary,
                 modifier = Modifier.size(17.dp)
             )
-            if (isWide) {
+            if (showActionLabels) {
                 Text(
                     text = session?.username ?: "Session",
                     color = if (session != null) GrinchColors.TextPrimary else GrinchColors.TextSecondary,
                     fontWeight = FontWeight.Medium,
                     fontSize = 13.sp,
                     maxLines = 1,
+                    softWrap = false,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -245,6 +331,19 @@ fun TopNavBar(
         // Settings gear
         Box(
             modifier = Modifier
+                .focusRequester(settingsRequester)
+                .onPreviewKeyEvent { ev ->
+                    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    when (ev.key) {
+                        Key.DirectionLeft -> {
+                            runCatching { sessionRequester.requestFocus() }
+                            true
+                        }
+                        Key.DirectionRight -> true
+                        Key.DirectionDown -> moveDownAction()
+                        else -> false
+                    }
+                }
                 .tvFocusable(
                     shape = RoundedCornerShape(8.dp),
                     unfocusedBorderColor = GrinchColors.Border,

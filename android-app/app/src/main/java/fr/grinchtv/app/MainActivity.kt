@@ -30,11 +30,15 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -313,6 +317,9 @@ private fun GrinchTvNativeApp(
             .background(GrinchColors.Background)
     ) {
         val isWide = maxWidth >= 680.dp
+        val showActionLabels = maxWidth >= 860.dp
+        val focusManager = LocalFocusManager.current
+        val homePrimaryFocus = remember { FocusRequester() }
 
         Column(
             modifier = Modifier
@@ -323,6 +330,14 @@ private fun GrinchTvNativeApp(
                 activeTab = activeTab,
                 session = session,
                 isWide = isWide,
+                showActionLabels = showActionLabels,
+                onMoveDown = {
+                    val movedToHero = activeTab == AppTab.HOME &&
+                        runCatching { homePrimaryFocus.requestFocus(); true }.getOrDefault(false)
+                    if (!movedToHero) {
+                        focusManager.moveFocus(FocusDirection.Down)
+                    }
+                },
                 onSelectTab = { viewModel.selectTab(it) },
                 onOpenSearch = { viewModel.openSearch() },
                 onOpenSession = { viewModel.openSessionModal() },
@@ -333,7 +348,11 @@ private fun GrinchTvNativeApp(
 
             Box(modifier = Modifier.weight(1f)) {
                 when (activeTab) {
-                    AppTab.HOME -> HomeScreen(viewModel = viewModel, isWide = isWide)
+                    AppTab.HOME -> HomeScreen(
+                        viewModel = viewModel,
+                        isWide = isWide,
+                        primaryActionFocus = homePrimaryFocus
+                    )
                     AppTab.MOVIES, AppTab.SERIES, AppTab.ANIMES -> CatalogScreen(
                         tab = activeTab,
                         viewModel = viewModel,
