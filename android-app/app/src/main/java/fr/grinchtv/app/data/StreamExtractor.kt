@@ -1597,6 +1597,43 @@ object StreamExtractor {
     private fun quoteJson(s: String): String =
         "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
+    private fun extractFrembed(
+        target: PlaybackTarget,
+        ua: String,
+        maxCandidates: Int
+    ): List<ExtractedStream> {
+        val base = "https://frembed.blog"
+        val pageUrl = if (target.type == "movie") {
+            "$base/embed/movie/${target.id}"
+        } else {
+            val s = target.season.coerceAtLeast(1)
+            val e = target.episode.coerceAtLeast(1)
+            "$base/embed/serie/${target.id}?sa=$s&epi=$e"
+        }
+        val html = httpGet(pageUrl, mapOf("Referer" to "$base/", "User-Agent" to ua)) ?: return emptyList()
+        val iframeRe = Regex("""<iframe[^>]+src=["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
+        val matches = iframeRe.findAll(html).map { it.groupValues[1] }.toList()
+        val extracted = mutableListOf<ExtractedStream>()
+        val seenUrls = HashSet<String>()
+        for (url in matches) {
+            if (extracted.size >= maxCandidates) break
+            val stream = runCatching {
+                extractByHost(
+                    embedUrl = url,
+                    playerHint = "",
+                    quality = "HD",
+                    language = target.lang,
+                    label = "Frembed",
+                    ua = ua
+                )
+            }.getOrNull() ?: continue
+            if (seenUrls.add(stream.url)) {
+                extracted.add(stream)
+            }
+        }
+        return extracted
+    }
+
     private fun randomAlphaNum(len: Int): String {
         val chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
         return buildString(len) {
