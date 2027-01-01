@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.NightlightRound
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
@@ -44,20 +45,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusDirection
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -120,6 +112,7 @@ fun tabIcon(tab: AppTab): ImageVector = when (tab) {
     AppTab.SERIES -> Icons.Rounded.Tv
     AppTab.ANIMES -> Icons.Rounded.AutoAwesome
     AppTab.TV -> Icons.Rounded.LiveTv
+    AppTab.TONIGHT -> Icons.Rounded.NightlightRound
     AppTab.WATCHLIST -> Icons.Rounded.Bookmark
 }
 
@@ -129,65 +122,38 @@ fun TopNavBar(
     session: SessionState?,
     isWide: Boolean,
     showActionLabels: Boolean = isWide,
-    onMoveDown: (() -> Boolean)? = null,
     onSelectTab: (AppTab) -> Unit,
     onOpenSearch: () -> Unit,
     onOpenSession: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
-    val focusManager = LocalFocusManager.current
     val tabs = AppTab.entries
-    val tabRequesters = remember(tabs.size) { List(tabs.size) { FocusRequester() } }
-    val searchRequester = remember { FocusRequester() }
-    val sessionRequester = remember { FocusRequester() }
-    val settingsRequester = remember { FocusRequester() }
-
-    val moveDownAction: () -> Boolean = {
-        val handled = onMoveDown?.invoke() ?: false
-        handled || focusManager.moveFocus(FocusDirection.Down)
-    }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(GrinchColors.Background.copy(alpha = 0.94f))
-            .padding(horizontal = if (isWide) 20.dp else 14.dp, vertical = 10.dp),
+            .padding(horizontal = if (isWide) 18.dp else 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         GrinchLogo(compact = !showActionLabels)
 
         if (isWide) {
-            Spacer(Modifier.width(if (showActionLabels) 20.dp else 12.dp))
+            Spacer(Modifier.width(if (showActionLabels) 16.dp else 10.dp))
             Row(
                 modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(if (showActionLabels) 6.dp else 3.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (showActionLabels) 4.dp else 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                tabs.forEachIndexed { idx, tab ->
+                tabs.forEach { tab ->
                     val selected = tab == activeTab
-                    val req = tabRequesters[idx]
-                    Box(
+                    val displayLabel = when {
+                        !showActionLabels && tab == AppTab.TV -> "TV"
+                        !showActionLabels && tab == AppTab.WATCHLIST -> "Liste"
+                        else -> tab.label
+                    }
+                    Row(
                         modifier = Modifier
-                            .focusRequester(req)
-                            .onPreviewKeyEvent { ev ->
-                                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                                when (ev.key) {
-                                    Key.DirectionLeft -> {
-                                        if (idx > 0) runCatching { tabRequesters[idx - 1].requestFocus() }
-                                        true
-                                    }
-                                    Key.DirectionRight -> {
-                                        if (idx < tabs.lastIndex) {
-                                            runCatching { tabRequesters[idx + 1].requestFocus() }
-                                        } else {
-                                            runCatching { searchRequester.requestFocus() }
-                                        }
-                                        true
-                                    }
-                                    Key.DirectionDown -> moveDownAction()
-                                    else -> false
-                                }
-                            }
                             .tvFocusable(
                                 shape = RoundedCornerShape(8.dp),
                                 focusedScale = 1.03f,
@@ -199,15 +165,25 @@ fun TopNavBar(
                                 RoundedCornerShape(8.dp)
                             )
                             .padding(
-                                horizontal = if (showActionLabels) 12.dp else 8.dp,
+                                horizontal = if (showActionLabels) 10.dp else 7.dp,
                                 vertical = 8.dp
-                            )
+                            ),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        if (tab == AppTab.TONIGHT) {
+                            Icon(
+                                imageVector = Icons.Rounded.NightlightRound,
+                                contentDescription = null,
+                                tint = if (selected) GrinchColors.AccentBright else GrinchColors.TextSecondary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
                         Text(
-                            text = if (!showActionLabels && tab == AppTab.TV) "TV" else tab.label,
+                            text = displayLabel,
                             color = if (selected) GrinchColors.AccentBright else GrinchColors.TextSecondary,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            fontSize = if (showActionLabels) 13.sp else 12.sp,
+                            fontSize = if (showActionLabels) 12.5.sp else 11.5.sp,
                             maxLines = 1,
                             softWrap = false
                         )
@@ -223,26 +199,6 @@ fun TopNavBar(
         // Search trigger button (opens native search modal WITHOUT auto-popup keyboard on TV)
         Row(
             modifier = Modifier
-                .focusRequester(searchRequester)
-                .onPreviewKeyEvent { ev ->
-                    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                    when (ev.key) {
-                        Key.DirectionLeft -> {
-                            if (isWide) {
-                                runCatching { tabRequesters.last().requestFocus() }
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                        Key.DirectionRight -> {
-                            runCatching { sessionRequester.requestFocus() }
-                            true
-                        }
-                        Key.DirectionDown -> moveDownAction()
-                        else -> false
-                    }
-                }
                 .tvFocusable(
                     shape = RoundedCornerShape(8.dp),
                     focusedScale = 1.04f,
@@ -250,9 +206,9 @@ fun TopNavBar(
                     onClick = onOpenSearch
                 )
                 .background(GrinchColors.Accent, RoundedCornerShape(8.dp))
-                .padding(horizontal = if (showActionLabels) 14.dp else 10.dp, vertical = 7.dp),
+                .padding(horizontal = if (showActionLabels) 12.dp else 9.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Icon(
                 imageVector = Icons.Rounded.Search,
@@ -265,43 +221,27 @@ fun TopNavBar(
                     text = "Rechercher",
                     color = GrinchColors.OnAccent,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp,
+                    fontSize = 12.5.sp,
                     maxLines = 1,
                     softWrap = false
                 )
             }
         }
 
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(6.dp))
 
         // Session button
         Row(
             modifier = Modifier
-                .focusRequester(sessionRequester)
-                .onPreviewKeyEvent { ev ->
-                    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                    when (ev.key) {
-                        Key.DirectionLeft -> {
-                            runCatching { searchRequester.requestFocus() }
-                            true
-                        }
-                        Key.DirectionRight -> {
-                            runCatching { settingsRequester.requestFocus() }
-                            true
-                        }
-                        Key.DirectionDown -> moveDownAction()
-                        else -> false
-                    }
-                }
                 .tvFocusable(
                     shape = RoundedCornerShape(8.dp),
                     unfocusedBorderColor = if (session != null) GrinchColors.Accent.copy(alpha = 0.5f) else GrinchColors.BorderLight,
                     onClick = onOpenSession
                 )
                 .background(GrinchColors.SurfaceElevated, RoundedCornerShape(8.dp))
-                .padding(horizontal = if (showActionLabels) 11.dp else 8.dp, vertical = 7.dp),
+                .padding(horizontal = if (showActionLabels) 10.dp else 8.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Icon(
                 imageVector = Icons.Rounded.Person,
@@ -309,12 +249,12 @@ fun TopNavBar(
                 tint = if (session != null) GrinchColors.AccentBright else GrinchColors.TextSecondary,
                 modifier = Modifier.size(17.dp)
             )
-            if (showActionLabels) {
+            if (showActionLabels && session != null) {
                 Text(
-                    text = session?.username ?: "Session",
-                    color = if (session != null) GrinchColors.TextPrimary else GrinchColors.TextSecondary,
+                    text = session.username,
+                    color = GrinchColors.TextPrimary,
                     fontWeight = FontWeight.Medium,
-                    fontSize = 13.sp,
+                    fontSize = 12.sp,
                     maxLines = 1,
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis
@@ -327,19 +267,6 @@ fun TopNavBar(
         // Settings gear
         Box(
             modifier = Modifier
-                .focusRequester(settingsRequester)
-                .onPreviewKeyEvent { ev ->
-                    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                    when (ev.key) {
-                        Key.DirectionLeft -> {
-                            runCatching { sessionRequester.requestFocus() }
-                            true
-                        }
-                        Key.DirectionRight -> true
-                        Key.DirectionDown -> moveDownAction()
-                        else -> false
-                    }
-                }
                 .tvFocusable(
                     shape = RoundedCornerShape(8.dp),
                     unfocusedBorderColor = GrinchColors.Border,
@@ -377,6 +304,7 @@ fun BottomNavBar(
             val selected = tab == activeTab
             val shortLabel = when (tab) {
                 AppTab.TV -> "TV"
+                AppTab.TONIGHT -> "Soir"
                 AppTab.WATCHLIST -> "Liste"
                 else -> tab.label
             }

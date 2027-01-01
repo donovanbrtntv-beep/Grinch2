@@ -243,7 +243,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             AppTab.MOVIES -> if (_moviesCatalog.value.items.isEmpty() && !_moviesCatalog.value.loading) loadCatalog(AppTab.MOVIES, reset = true)
             AppTab.SERIES -> if (_seriesCatalog.value.items.isEmpty() && !_seriesCatalog.value.loading) loadCatalog(AppTab.SERIES, reset = true)
             AppTab.ANIMES -> if (_animesCatalog.value.items.isEmpty() && !_animesCatalog.value.loading) loadCatalog(AppTab.ANIMES, reset = true)
-            AppTab.TV -> {
+            AppTab.TV, AppTab.TONIGHT -> {
                 if (_channels.value.isEmpty() && !_channelsLoading.value) loadChannels()
                 if (_epgGuide.value == null && !_epgLoading.value) loadEpgGuide()
             }

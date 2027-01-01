@@ -40,8 +40,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -63,8 +61,7 @@ import java.util.Locale
 @Composable
 fun HomeScreen(
     viewModel: MainViewModel,
-    isWide: Boolean,
-    primaryActionFocus: FocusRequester? = null
+    isWide: Boolean
 ) {
     val home by viewModel.homeData.collectAsState()
     val history by viewModel.history.collectAsState()
@@ -225,13 +222,6 @@ fun HomeScreen(
                         ) {
                             Row(
                                 modifier = Modifier
-                                    .then(
-                                        if (primaryActionFocus != null) {
-                                            Modifier.focusRequester(primaryActionFocus)
-                                        } else {
-                                            Modifier
-                                        }
-                                    )
                                     .tvFocusable(shape = RoundedCornerShape(9.dp), onClick = {
                                         viewModel.playMedia(
                                             PlaybackTarget(

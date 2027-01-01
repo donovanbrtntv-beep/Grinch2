@@ -27,20 +27,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusDirection
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onKeyEvent
-import androidx.compose.ui.input.key.type
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -51,8 +40,6 @@ import fr.grinchtv.app.ui.components.FilterChipItem
 import fr.grinchtv.app.ui.components.MediaPosterCard
 import fr.grinchtv.app.ui.theme.GrinchColors
 import fr.grinchtv.app.ui.theme.tvFocusable
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 private val SORT_OPTIONS = listOf(
     "popularity.desc" to "Populaires",
@@ -64,8 +51,7 @@ private val SORT_OPTIONS = listOf(
 fun CatalogScreen(
     tab: AppTab,
     viewModel: MainViewModel,
-    isWide: Boolean,
-    primaryFocus: FocusRequester? = null
+    isWide: Boolean
 ) {
     val stateFlow = when (tab) {
         AppTab.MOVIES -> viewModel.moviesCatalog
@@ -73,40 +59,11 @@ fun CatalogScreen(
         else -> viewModel.animesCatalog
     }
     val state by stateFlow.collectAsState()
-    val focusManager = LocalFocusManager.current
-    val coroutineScope = rememberCoroutineScope()
     val gridState = rememberLazyGridState()
-
-    val providerFocus = remember(primaryFocus) { primaryFocus ?: FocusRequester() }
-    val firstCardFocus = remember { FocusRequester() }
 
     LaunchedEffect(tab) {
         if (state.items.isEmpty() && !state.loading) {
             viewModel.loadCatalog(tab, reset = true)
-        }
-    }
-
-    val moveToFirstCard: () -> Boolean = {
-        if (state.items.isNotEmpty()) {
-            val focused = runCatching { firstCardFocus.requestFocus(); true }.getOrDefault(false)
-            if (!focused) {
-                coroutineScope.launch {
-                    runCatching { gridState.scrollToItem(0) }
-                    delay(40L)
-                    runCatching { firstCardFocus.requestFocus() }
-                }
-            }
-            true
-        } else {
-            focusManager.moveFocus(FocusDirection.Down)
-        }
-    }
-
-    val chipDownFallback: Modifier = Modifier.onKeyEvent { ev ->
-        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionDown) {
-            if (focusManager.moveFocus(FocusDirection.Down)) true else moveToFirstCard()
-        } else {
-            false
         }
     }
 
@@ -158,13 +115,10 @@ fun CatalogScreen(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
-            item {
+            item(key = "all-providers") {
                 FilterChipItem(
                     label = "Toutes plateformes",
                     selected = state.selectedProviderId == null,
-                    modifier = Modifier
-                        .focusRequester(providerFocus)
-                        .then(chipDownFallback),
                     onClick = { viewModel.updateCatalogFilter(tab, providerId = null, updateProvider = true) }
                 )
             }
@@ -172,7 +126,6 @@ fun CatalogScreen(
                 FilterChipItem(
                     label = p.name,
                     selected = state.selectedProviderId == p.id,
-                    modifier = chipDownFallback,
                     dotColor = Color(p.colorHex),
                     onClick = {
                         viewModel.updateCatalogFilter(
@@ -191,11 +144,10 @@ fun CatalogScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-                item {
+                item(key = "all-genres") {
                     FilterChipItem(
                         label = "Tous les genres",
                         selected = state.selectedGenreId == null,
-                        modifier = chipDownFallback,
                         onClick = { viewModel.updateCatalogFilter(tab, genreId = null, updateGenre = true) }
                     )
                 }
@@ -203,7 +155,6 @@ fun CatalogScreen(
                     FilterChipItem(
                         label = g.name,
                         selected = state.selectedGenreId == g.id,
-                        modifier = chipDownFallback,
                         onClick = {
                             viewModel.updateCatalogFilter(
                                 tab,
@@ -249,11 +200,10 @@ fun CatalogScreen(
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    itemsIndexed(state.items, key = { _, m -> "${mediaType}-${m.id}" }) { index, m ->
+                    itemsIndexed(state.items, key = { _, m -> "${mediaType}-${m.id}" }) { _, m ->
                         MediaPosterCard(
                             media = m,
                             width = null,
-                            modifier = if (index == 0) Modifier.focusRequester(firstCardFocus) else Modifier,
                             onClick = { viewModel.openDetail(mediaType, m.id) }
                         )
                     }

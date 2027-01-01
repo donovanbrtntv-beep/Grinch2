@@ -32,8 +32,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -49,8 +47,7 @@ import fr.grinchtv.app.ui.theme.tvFocusable
 @Composable
 fun WatchlistScreen(
     viewModel: MainViewModel,
-    isWide: Boolean,
-    primaryFocus: FocusRequester? = null
+    isWide: Boolean
 ) {
     val watchlist by viewModel.watchlist.collectAsState()
     val history by viewModel.history.collectAsState()
@@ -90,19 +87,11 @@ fun WatchlistScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    rows[rowIdx].forEachIndexed { colIdx, item ->
+                    rows[rowIdx].forEach { item ->
                         MediaPosterCard(
                             media = item.toTmdbMedia(),
                             width = null,
-                            modifier = Modifier
-                                .then(
-                                    if (rowIdx == 0 && colIdx == 0 && primaryFocus != null) {
-                                        Modifier.focusRequester(primaryFocus)
-                                    } else {
-                                        Modifier
-                                    }
-                                )
-                                .weight(1f),
+                            modifier = Modifier.weight(1f),
                             onClick = { viewModel.openDetail(item.type, item.id) }
                         )
                     }
@@ -127,13 +116,6 @@ fun WatchlistScreen(
                 if (history.isNotEmpty()) {
                     Row(
                         modifier = Modifier
-                            .then(
-                                if (watchlist.isEmpty() && primaryFocus != null) {
-                                    Modifier.focusRequester(primaryFocus)
-                                } else {
-                                    Modifier
-                                }
-                            )
                             .tvFocusable(
                                 shape = RoundedCornerShape(8.dp),
                                 unfocusedBorderColor = GrinchColors.BorderLight,
@@ -164,75 +146,84 @@ fun WatchlistScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .tvFocusable(
-                            shape = RoundedCornerShape(10.dp),
-                            focusedScale = 1.01f,
-                            unfocusedBorderColor = GrinchColors.Border,
-                            onClick = {
-                                viewModel.playMedia(
-                                    PlaybackTarget(
-                                        id = entry.id,
-                                        type = entry.type,
-                                        title = entry.title,
-                                        posterPath = entry.poster_path,
-                                        backdropPath = entry.backdrop_path,
-                                        releaseYear = entry.release_year,
-                                        season = entry.season ?: 1,
-                                        episode = entry.episode ?: 1,
-                                        progressMinutes = entry.progressMinutes,
-                                        progressSeconds = entry.progressSeconds,
-                                        durationSeconds = entry.durationSeconds,
-                                        lang = entry.lang,
-                                        isAnime = entry.isAnime == true
-                                    )
-                                )
-                            }
-                        )
                         .background(GrinchColors.Surface, RoundedCornerShape(10.dp))
-                        .padding(10.dp),
+                        .padding(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    AsyncImage(
-                        model = entry.poster_path?.let { "https://image.tmdb.org/t/p/w185$it" },
-                        contentDescription = entry.title,
-                        contentScale = ContentScale.Crop,
+                    Row(
                         modifier = Modifier
-                            .width(48.dp)
-                            .height(70.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(GrinchColors.SurfaceElevated)
-                    )
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(
-                            text = entry.title,
-                            color = GrinchColors.TextPrimary,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = entry.subtitle(),
-                            color = GrinchColors.AccentBright,
-                            fontSize = 12.sp
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .background(GrinchColors.Accent, CircleShape)
-                            .padding(7.dp)
+                            .weight(1f)
+                            .tvFocusable(
+                                shape = RoundedCornerShape(8.dp),
+                                focusedScale = 1.01f,
+                                unfocusedBorderColor = GrinchColors.Border,
+                                onClick = {
+                                    viewModel.playMedia(
+                                        PlaybackTarget(
+                                            id = entry.id,
+                                            type = entry.type,
+                                            title = entry.title,
+                                            posterPath = entry.poster_path,
+                                            backdropPath = entry.backdrop_path,
+                                            releaseYear = entry.release_year,
+                                            season = entry.season ?: 1,
+                                            episode = entry.episode ?: 1,
+                                            progressMinutes = entry.progressMinutes,
+                                            progressSeconds = entry.progressSeconds,
+                                            durationSeconds = entry.durationSeconds,
+                                            lang = entry.lang,
+                                            isAnime = entry.isAnime == true
+                                        )
+                                    )
+                                }
+                            )
+                            .padding(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = "Reprendre", tint = GrinchColors.OnAccent, modifier = Modifier.size(18.dp))
+                        AsyncImage(
+                            model = entry.poster_path?.let { "https://image.tmdb.org/t/p/w185$it" },
+                            contentDescription = entry.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .width(48.dp)
+                                .height(70.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(GrinchColors.SurfaceElevated)
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(
+                                text = entry.title,
+                                color = GrinchColors.TextPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = entry.subtitle(),
+                                color = GrinchColors.AccentBright,
+                                fontSize = 12.sp
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .background(GrinchColors.Accent, CircleShape)
+                                .padding(7.dp)
+                        ) {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = "Reprendre", tint = GrinchColors.OnAccent, modifier = Modifier.size(18.dp))
+                        }
                     }
                     Box(
                         modifier = Modifier
                             .tvFocusable(
                                 shape = CircleShape,
+                                unfocusedBorderColor = GrinchColors.BorderLight,
                                 onClick = { viewModel.removeFromHistory(entry.type, entry.id) }
                             )
                             .background(GrinchColors.SurfaceElevated, CircleShape)
-                            .padding(7.dp)
+                            .padding(9.dp)
                     ) {
                         Icon(Icons.Rounded.Close, contentDescription = "Retirer", tint = GrinchColors.TextSecondary, modifier = Modifier.size(16.dp))
                     }

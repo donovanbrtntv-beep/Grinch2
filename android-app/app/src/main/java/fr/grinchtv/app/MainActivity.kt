@@ -34,11 +34,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusDirection
-import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -317,12 +314,7 @@ private fun GrinchTvNativeApp(
             .background(GrinchColors.Background)
     ) {
         val isWide = maxWidth >= 680.dp
-        val showActionLabels = maxWidth >= 860.dp
-        val focusManager = LocalFocusManager.current
-        val homePrimaryFocus = remember { FocusRequester() }
-        val catalogPrimaryFocus = remember { FocusRequester() }
-        val tvPrimaryFocus = remember { FocusRequester() }
-        val watchlistPrimaryFocus = remember { FocusRequester() }
+        val showActionLabels = maxWidth >= 900.dp
 
         Column(
             modifier = Modifier
@@ -334,15 +326,6 @@ private fun GrinchTvNativeApp(
                 session = session,
                 isWide = isWide,
                 showActionLabels = showActionLabels,
-                onMoveDown = {
-                    val targetFocus = when (activeTab) {
-                        AppTab.HOME -> homePrimaryFocus
-                        AppTab.MOVIES, AppTab.SERIES, AppTab.ANIMES -> catalogPrimaryFocus
-                        AppTab.TV -> tvPrimaryFocus
-                        AppTab.WATCHLIST -> watchlistPrimaryFocus
-                    }
-                    runCatching { targetFocus.requestFocus(); true }.getOrDefault(false)
-                },
                 onSelectTab = { viewModel.selectTab(it) },
                 onOpenSearch = { viewModel.openSearch() },
                 onOpenSession = { viewModel.openSessionModal() },
@@ -355,24 +338,26 @@ private fun GrinchTvNativeApp(
                 when (activeTab) {
                     AppTab.HOME -> HomeScreen(
                         viewModel = viewModel,
-                        isWide = isWide,
-                        primaryActionFocus = homePrimaryFocus
+                        isWide = isWide
                     )
                     AppTab.MOVIES, AppTab.SERIES, AppTab.ANIMES -> CatalogScreen(
                         tab = activeTab,
                         viewModel = viewModel,
-                        isWide = isWide,
-                        primaryFocus = catalogPrimaryFocus
+                        isWide = isWide
                     )
                     AppTab.TV -> LiveTvScreen(
                         viewModel = viewModel,
                         isWide = isWide,
-                        primaryFocus = tvPrimaryFocus
+                        tonightMode = false
+                    )
+                    AppTab.TONIGHT -> LiveTvScreen(
+                        viewModel = viewModel,
+                        isWide = isWide,
+                        tonightMode = true
                     )
                     AppTab.WATCHLIST -> WatchlistScreen(
                         viewModel = viewModel,
-                        isWide = isWide,
-                        primaryFocus = watchlistPrimaryFocus
+                        isWide = isWide
                     )
                 }
             }

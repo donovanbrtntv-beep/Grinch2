@@ -75,11 +75,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -284,8 +279,6 @@ fun NativeInputField(
     isPassword: Boolean = false,
     imeAction: ImeAction = ImeAction.Done,
     onImeAction: (() -> Unit)? = null,
-    onMoveDown: (() -> Unit)? = null,
-    onMoveUp: (() -> Unit)? = null,
     isTv: Boolean = false
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -302,14 +295,6 @@ fun NativeInputField(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .onPreviewKeyEvent { ev ->
-                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                when (ev.key) {
-                    Key.DirectionDown -> if (onMoveDown != null) { onMoveDown(); true } else false
-                    Key.DirectionUp -> if (onMoveUp != null) { onMoveUp(); true } else false
-                    else -> false
-                }
-            }
             .tvFocusable(
                 shape = RoundedCornerShape(10.dp),
                 focusedScale = 1.01f,
@@ -767,25 +752,6 @@ fun MediaDetailModal(
                                             )
                                         )
                                 )
-
-                                // Back button
-                                Row(
-                                    modifier = Modifier
-                                        .align(Alignment.TopStart)
-                                        .padding(16.dp)
-                                        .tvFocusable(
-                                            shape = RoundedCornerShape(8.dp),
-                                            unfocusedBorderColor = GrinchColors.BorderLight,
-                                            onClick = onDismiss
-                                        )
-                                        .background(GrinchColors.Black.copy(alpha = 0.72f), RoundedCornerShape(8.dp))
-                                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                                    Text("Retour", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                }
 
                                 // Title & Metadata at bottom
                                 Row(
@@ -1278,109 +1244,122 @@ fun MediaDetailModal(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(horizontal = 20.dp, vertical = 5.dp)
-                                            .tvFocusable(
-                                                shape = RoundedCornerShape(10.dp),
-                                                focusedScale = 1.01f,
-                                                unfocusedBorderColor = if (watched) GrinchColors.Accent.copy(alpha = 0.4f) else GrinchColors.Border,
-                                                onClick = {
-                                                    viewModel.playMedia(
-                                                        PlaybackTarget(
-                                                            id = d.id,
-                                                            type = "tv",
-                                                            title = d.displayTitle,
-                                                            posterPath = d.poster_path,
-                                                            backdropPath = d.backdrop_path,
-                                                            releaseYear = d.releaseYear,
-                                                            season = selectedSeason,
-                                                            episode = ep.episode_number,
-                                                            progressMinutes = (resumeSec / 60).takeIf { it > 0 },
-                                                            durationMinutes = (secDur / 60).takeIf { it > 0 },
-                                                            progressSeconds = if (watched && isFinishedByPos) 0 else secProg.takeIf { it > 0 },
-                                                            durationSeconds = secDur.takeIf { it > 0 },
-                                                            isAnime = d.isAnime
-                                                        )
-                                                    )
-                                                }
-                                            )
                                             .background(GrinchColors.Surface, RoundedCornerShape(10.dp))
-                                            .padding(10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .width(120.dp)
-                                                .aspectRatio(16f / 9f)
-                                                .clip(RoundedCornerShape(7.dp))
-                                                .background(GrinchColors.SurfaceElevated)
-                                        ) {
-                                            AsyncImage(
-                                                model = ep.stillUrl() ?: d.backdropUrl("w780"),
-                                                contentDescription = ep.name,
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier.fillMaxSize()
+                                            .border(
+                                                1.dp,
+                                                if (watched) GrinchColors.Accent.copy(alpha = 0.4f) else GrinchColors.Border,
+                                                RoundedCornerShape(10.dp)
                                             )
-                                            if (frac > 0f) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .align(Alignment.BottomStart)
-                                                        .fillMaxWidth()
-                                                        .padding(horizontal = 4.dp, vertical = 4.dp)
-                                                ) {
-                                                    LiveEpgProgressBar(progress = frac, height = 4.dp)
+                                            .padding(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .tvFocusable(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    focusedScale = 1.01f,
+                                                    onClick = {
+                                                        viewModel.playMedia(
+                                                            PlaybackTarget(
+                                                                id = d.id,
+                                                                type = "tv",
+                                                                title = d.displayTitle,
+                                                                posterPath = d.poster_path,
+                                                                backdropPath = d.backdrop_path,
+                                                                releaseYear = d.releaseYear,
+                                                                season = selectedSeason,
+                                                                episode = ep.episode_number,
+                                                                progressMinutes = (resumeSec / 60).takeIf { it > 0 },
+                                                                durationMinutes = (secDur / 60).takeIf { it > 0 },
+                                                                progressSeconds = if (watched && isFinishedByPos) 0 else secProg.takeIf { it > 0 },
+                                                                durationSeconds = secDur.takeIf { it > 0 },
+                                                                isAnime = d.isAnime
+                                                            )
+                                                        )
+                                                    }
+                                                )
+                                                .padding(4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(120.dp)
+                                                    .aspectRatio(16f / 9f)
+                                                    .clip(RoundedCornerShape(7.dp))
+                                                    .background(GrinchColors.SurfaceElevated)
+                                            ) {
+                                                AsyncImage(
+                                                    model = ep.stillUrl() ?: d.backdropUrl("w780"),
+                                                    contentDescription = ep.name,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                                if (frac > 0f) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .align(Alignment.BottomStart)
+                                                            .fillMaxWidth()
+                                                            .padding(horizontal = 4.dp, vertical = 4.dp)
+                                                    ) {
+                                                        LiveEpgProgressBar(progress = frac, height = 4.dp)
+                                                    }
                                                 }
                                             }
-                                        }
 
-                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                            Text(
-                                                text = "E${ep.episode_number} · ${ep.name.ifBlank { "Épisode ${ep.episode_number}" }}",
-                                                color = if (watched) GrinchColors.AccentBright else GrinchColors.TextPrimary,
-                                                fontWeight = FontWeight.SemiBold,
-                                                fontSize = 13.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            if (ep.overview.isNotBlank()) {
+                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                                 Text(
-                                                    text = ep.overview,
-                                                    color = GrinchColors.TextSecondary,
-                                                    fontSize = 11.5.sp,
-                                                    maxLines = 2,
+                                                    text = "E${ep.episode_number} · ${ep.name.ifBlank { "Épisode ${ep.episode_number}" }}",
+                                                    color = if (watched) GrinchColors.AccentBright else GrinchColors.TextPrimary,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontSize = 13.sp,
+                                                    maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
-                                            }
-                                            if (!watched && secProg > 0) {
-                                                if (secDur > 0) {
-                                                    LiveEpgProgressBar(
-                                                        progress = (secProg.toFloat() / secDur.toFloat()).coerceIn(0.03f, 1f),
-                                                        height = 3.dp
+                                                if (ep.overview.isNotBlank()) {
+                                                    Text(
+                                                        text = ep.overview,
+                                                        color = GrinchColors.TextSecondary,
+                                                        fontSize = 11.5.sp,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis
                                                     )
                                                 }
-                                                Text(
-                                                    text = if (secDur > 0) {
-                                                        "Reprise à ${formatTimestampSeconds(secProg)} / ${formatTimestampSeconds(secDur)}"
-                                                    } else {
-                                                        "Arrêté à ${formatTimestampSeconds(secProg)}"
-                                                    },
-                                                    color = GrinchColors.AccentBright,
-                                                    fontSize = 10.5.sp,
-                                                    fontWeight = FontWeight.SemiBold
-                                                )
-                                            } else if (watched) {
-                                                Text(
-                                                    text = if (secDur > 0) "Vu · ${secDur / 60} min" else "Vu",
-                                                    color = GrinchColors.AccentBright,
-                                                    fontSize = 10.5.sp,
-                                                    fontWeight = FontWeight.SemiBold
-                                                )
-                                            } else if (ep.runtime != null && ep.runtime > 0) {
-                                                Text("${ep.runtime} min", color = GrinchColors.TextMuted, fontSize = 10.sp)
+                                                if (!watched && secProg > 0) {
+                                                    if (secDur > 0) {
+                                                        LiveEpgProgressBar(
+                                                            progress = (secProg.toFloat() / secDur.toFloat()).coerceIn(0.03f, 1f),
+                                                            height = 3.dp
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = if (secDur > 0) {
+                                                            "Reprise à ${formatTimestampSeconds(secProg)} / ${formatTimestampSeconds(secDur)}"
+                                                        } else {
+                                                            "Arrêté à ${formatTimestampSeconds(secProg)}"
+                                                        },
+                                                        color = GrinchColors.AccentBright,
+                                                        fontSize = 10.5.sp,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                } else if (watched) {
+                                                    Text(
+                                                        text = if (secDur > 0) "Vu · ${secDur / 60} min" else "Vu",
+                                                        color = GrinchColors.AccentBright,
+                                                        fontSize = 10.5.sp,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                } else if (ep.runtime != null && ep.runtime > 0) {
+                                                    Text("${ep.runtime} min", color = GrinchColors.TextMuted, fontSize = 10.sp)
+                                                }
                                             }
                                         }
 
                                         Box(
                                             modifier = Modifier
+                                                .padding(end = 4.dp)
                                                 .tvFocusable(
                                                     shape = CircleShape,
                                                     unfocusedBorderColor = if (watched) GrinchColors.AccentBright else GrinchColors.BorderLight,
@@ -1390,7 +1369,7 @@ fun MediaDetailModal(
                                                     if (watched) GrinchColors.AccentSoft else GrinchColors.SurfaceElevated,
                                                     CircleShape
                                                 )
-                                                .padding(7.dp)
+                                                .padding(9.dp)
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Rounded.Check,
@@ -1499,6 +1478,25 @@ fun MediaDetailModal(
                                 )
                             }
                         }
+                    }
+
+                    // Pinned Back button overlay: always reachable via D-pad Up regardless of scroll position
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(16.dp)
+                            .tvFocusable(
+                                shape = RoundedCornerShape(8.dp),
+                                unfocusedBorderColor = GrinchColors.BorderLight,
+                                onClick = onDismiss
+                            )
+                            .background(GrinchColors.Black.copy(alpha = 0.78f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        Text("Retour", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                     }
                 }
             }
