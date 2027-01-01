@@ -380,7 +380,7 @@ private fun GrinchTvNativeApp(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(GrinchColors.Background)
+                .then(if (!playerActive) Modifier.background(GrinchColors.Background) else Modifier)
                 .drawWithContent {
                     if (!playerActive) drawContent()
                 }

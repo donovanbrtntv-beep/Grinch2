@@ -95,6 +95,7 @@ import fr.grinchtv.app.data.StreamFailureKind
 import fr.grinchtv.app.data.StreamHealthStatus
 import fr.grinchtv.app.ui.MainViewModel
 import fr.grinchtv.app.ui.components.ChannelLogoBox
+import fr.grinchtv.app.ui.components.GrinchSpinner
 import fr.grinchtv.app.ui.components.LiveEpgProgressBar
 import fr.grinchtv.app.ui.components.NativeInputField
 import fr.grinchtv.app.ui.components.formatEpgTime
@@ -504,6 +505,8 @@ fun LiveTvPlayerScreen(
                 (LayoutInflater.from(ctx).inflate(R.layout.grinch_player_view, null) as PlayerView).apply {
                     player = exoPlayer
                     useController = false
+                    setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+                    setKeepContentOnPlayerReset(false)
                     isFocusable = false
                     isFocusableInTouchMode = false
                     descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
@@ -549,10 +552,10 @@ fun LiveTvPlayerScreen(
                             .background(Color.Black.copy(alpha = 0.58f), CircleShape)
                             .padding(14.dp)
                     ) {
-                        CircularProgressIndicator(
+                        GrinchSpinner(
                             color = GrinchColors.AccentBright,
                             strokeWidth = 3.dp,
-                            modifier = Modifier.size(34.dp)
+                            size = 34.dp
                         )
                     }
                 }

@@ -52,10 +52,16 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.Canvas
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import fr.grinchtv.app.R
@@ -653,5 +659,38 @@ fun formatRemaining(stopMs: Long, nowMs: Long): String {
         "${h}h${if (m > 0) m.toString().padStart(2, '0') else ""} restantes"
     } else {
         "$min min restantes"
+    }
+}
+
+@Composable
+fun GrinchSpinner(
+    modifier: Modifier = Modifier,
+    size: Dp = 34.dp,
+    strokeWidth: Dp = 3.dp,
+    color: Color = GrinchColors.AccentBright
+) {
+    var angle by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(16L)
+            angle = (angle + 10f) % 360f
+        }
+    }
+    Canvas(modifier = modifier.size(size)) {
+        val strokePx = strokeWidth.toPx()
+        drawArc(
+            color = color.copy(alpha = 0.22f),
+            startAngle = 0f,
+            sweepAngle = 360f,
+            useCenter = false,
+            style = Stroke(width = strokePx)
+        )
+        drawArc(
+            color = color,
+            startAngle = angle,
+            sweepAngle = 260f,
+            useCenter = false,
+            style = Stroke(width = strokePx, cap = StrokeCap.Round)
+        )
     }
 }

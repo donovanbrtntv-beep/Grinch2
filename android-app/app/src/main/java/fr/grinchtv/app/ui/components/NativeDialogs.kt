@@ -131,10 +131,10 @@ fun IntroSplash(onSkip: () -> Unit) {
                 fontWeight = FontWeight.Medium
             )
             Spacer(Modifier.height(6.dp))
-            CircularProgressIndicator(
+            GrinchSpinner(
                 color = GrinchColors.AccentBright,
                 strokeWidth = 2.5.dp,
-                modifier = Modifier.size(26.dp)
+                size = 26.dp
             )
         }
     }

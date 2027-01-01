@@ -106,6 +106,7 @@ import fr.grinchtv.app.data.TmdbEpisode
 import fr.grinchtv.app.data.TmdbSeasonSummary
 import fr.grinchtv.app.data.formatTimestampSeconds
 import fr.grinchtv.app.ui.MainViewModel
+import fr.grinchtv.app.ui.components.GrinchSpinner
 import fr.grinchtv.app.ui.components.LiveEpgProgressBar
 import fr.grinchtv.app.ui.theme.GrinchColors
 import fr.grinchtv.app.ui.theme.tvFocusable
@@ -919,6 +920,8 @@ fun CinemaPlayerScreen(
                     (LayoutInflater.from(ctx).inflate(R.layout.grinch_player_view, null) as PlayerView).apply {
                         player = exoPlayer
                         useController = false
+                        setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+                        setKeepContentOnPlayerReset(false)
                         isFocusable = false
                         isFocusableInTouchMode = false
                         descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
@@ -964,10 +967,10 @@ fun CinemaPlayerScreen(
                         .background(Color.Black.copy(alpha = 0.65f), CircleShape)
                         .padding(16.dp)
                 ) {
-                    CircularProgressIndicator(
+                    GrinchSpinner(
                         color = GrinchColors.AccentBright,
                         strokeWidth = 3.dp,
-                        modifier = Modifier.size(36.dp)
+                        size = 36.dp
                     )
                 }
                 if (extractingActive) {
