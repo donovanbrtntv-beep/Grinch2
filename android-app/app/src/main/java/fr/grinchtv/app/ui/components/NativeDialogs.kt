@@ -970,7 +970,7 @@ fun MediaDetailModal(
                             } else 0
                             val movieDurSec = if (type == "movie") {
                                 movieDurationSecMap[id]?.takeIf { it > 0 }
-                                    ?: histEntry?.let { it.durationSeconds ?: ((it.durationMinutes ?: 0) * 60) }?.takeIf { it > 0 }
+                                    ?: histEntry?.durationSeconds?.takeIf { it > 0 }
                                     ?: ((d.runtime ?: 0) * 60)
                             } else 0
                             val movieFinished = movieDurSec > 0 && movieProgSec >= (movieDurSec * 0.96f).toInt()
@@ -983,7 +983,7 @@ fun MediaDetailModal(
                                 if (hSeason != null && hEp != null) {
                                     val hKey = "${hSeason}x${hEp}"
                                     val hSec = epProgSec[hKey] ?: (histEntry.progressSeconds ?: ((histEntry.progressMinutes ?: 0) * 60))
-                                    val hDur = epDurSec[hKey] ?: histEntry.durationSeconds ?: ((epDur[hKey] ?: histEntry.durationMinutes ?: 0) * 60)
+                                    val hDur = epDurSec[hKey] ?: histEntry.durationSeconds ?: ((epDur[hKey] ?: 0) * 60)
                                     val hWatched = epWatchedList.contains(hKey)
                                     val hDone = hDur > 0 && hSec >= (hDur * 0.96f).toInt()
                                     if (!hWatched && hSec > 5 && !hDone) {
