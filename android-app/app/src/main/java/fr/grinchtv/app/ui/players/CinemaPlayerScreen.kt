@@ -79,6 +79,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -284,10 +285,17 @@ fun CinemaPlayerScreen(
     val exoPlayer = remember {
         val renderersFactory = DefaultRenderersFactory(context)
             .setEnableDecoderFallback(true)
-        ExoPlayer.Builder(context, renderersFactory).build().apply {
-            playWhenReady = true
-            videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT
-        }
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+        ExoPlayer.Builder(context, renderersFactory)
+            .setAudioAttributes(audioAttributes, true)
+            .build()
+            .apply {
+                playWhenReady = true
+                videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT
+            }
     }
 
     val latestActiveStream by rememberUpdatedState(activeStream)
@@ -1614,7 +1622,7 @@ fun CinemaPlayerScreen(
                             Column {
                                 Text("Sources & Flux", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp)
                                 Text(
-                                    "Sélectionnez un fournisseur (Moviez, Nyxora, BlinkFlux MP4) pour voir tous ses flux",
+                                    "Sélectionnez un fournisseur pour parcourir tous ses flux ExoPlayer",
                                     color = GrinchColors.TextSecondary,
                                     fontSize = 11.sp,
                                     maxLines = 1,
