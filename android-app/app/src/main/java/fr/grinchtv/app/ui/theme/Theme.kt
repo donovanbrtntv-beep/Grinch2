@@ -10,6 +10,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -150,15 +151,16 @@ fun isTvDevice(context: Context): Boolean {
 }
 
 /**
- * Adds clean touch click + universal high-contrast D-pad focus halo (pure white outer ring + black inner contrast ring + subtle lift).
- * Uses a constant modifier tree with drawWithContent (zero layout shift and zero focus-node teardown on recomposition)
- * so D-pad navigation stays rock-solid across Mobile, Tablet, Android TV, Google TV, and Fire Stick.
+ * Adds clean touch click + universal high-contrast D-pad focus halo (bright white ring + black inner contrast ring
+ * + subtle light sheen + gentle lift). Uses both onFocusChanged and InteractionSource.collectIsFocusedAsState()
+ * with a SINGLE FocusTargetNode (via clickable/combinedClickable) so D-pad navigation stays rock-solid across
+ * Android TV, Google TV, Xiaomi TV Box S / Mi Box / TV 32, Strong Leap-Nova-X, Fire Stick, Mobile, and Tablet.
  */
 @OptIn(ExperimentalFoundationApi::class)
 fun Modifier.tvFocusable(
     shape: Shape = RoundedCornerShape(10.dp),
     focusedScale: Float = 1.04f,
-    focusedBorderWidth: Dp = 2.5.dp,
+    focusedBorderWidth: Dp = 3.dp,
     focusedBorderColor: Color = Color.White,
     unfocusedBorderColor: Color = Color.Transparent,
     unfocusedBorderWidth: Dp = 1.dp,
@@ -170,7 +172,8 @@ fun Modifier.tvFocusable(
 ): Modifier = composed {
     var focused by remember { mutableStateOf(false) }
     val interactionSource = remember { MutableInteractionSource() }
-    val showFocus = focused && enabled
+    val collectedFocused by interactionSource.collectIsFocusedAsState()
+    val showFocus = (focused || collectedFocused) && enabled
     this
         .zIndex(if (showFocus) 8f else 0f)
         .graphicsLayer {
@@ -183,30 +186,37 @@ fun Modifier.tvFocusable(
             drawContent()
             val outline = shape.createOutline(size, layoutDirection, this)
             if (showFocus) {
-                val outerPx = focusedBorderWidth.toPx()
-                val innerPx = 1.5.dp.toPx()
+                // Subtle sheen makes focus unmistakable on dark posters and colored chips
                 drawOutline(
                     outline = outline,
-                    color = Color.Black.copy(alpha = 0.88f),
-                    style = Stroke(width = outerPx + innerPx * 2f)
+                    color = Color.White.copy(alpha = 0.08f)
+                )
+                val ringPx = focusedBorderWidth.toPx()
+                val contrastPx = 2.dp.toPx()
+                // Double width so the half drawn inside the clip remains bold and sharp
+                drawOutline(
+                    outline = outline,
+                    color = Color.Black.copy(alpha = 0.9f),
+                    style = Stroke(width = (ringPx + contrastPx) * 2f)
                 )
                 drawOutline(
                     outline = outline,
                     color = focusedBorderColor,
-                    style = Stroke(width = outerPx)
+                    style = Stroke(width = ringPx * 2f)
                 )
             } else if (unfocusedBorderColor.alpha > 0f && unfocusedBorderWidth > 0.dp) {
                 drawOutline(
                     outline = outline,
                     color = unfocusedBorderColor,
-                    style = Stroke(width = unfocusedBorderWidth.toPx())
+                    style = Stroke(width = unfocusedBorderWidth.toPx() * 2f)
                 )
             }
         }
         .onFocusChanged {
-            if (focused != it.isFocused) {
-                focused = it.isFocused
-                onFocusChange?.invoke(it.isFocused)
+            val nowFocused = it.isFocused || it.hasFocus
+            if (focused != nowFocused) {
+                focused = nowFocused
+                onFocusChange?.invoke(nowFocused)
             }
         }
         .then(

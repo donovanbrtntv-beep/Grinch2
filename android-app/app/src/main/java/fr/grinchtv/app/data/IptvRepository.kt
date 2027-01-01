@@ -3,6 +3,8 @@ package fr.grinchtv.app.data
 import android.content.Context
 import android.util.Xml
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -41,11 +43,13 @@ private data class DiskEpgGuide(
 class IptvRepository(private val context: Context) {
     private val json = Json { ignoreUnknownKeys = true }
     private val epgCacheFile = File(context.cacheDir, "native_epg_cache_v3.json")
+    private val iptvOrgFrCacheFile = File(context.cacheDir, "iptv_org_countries_fr.m3u")
+    private val iptvOrgStreamsCacheFile = File(context.cacheDir, "iptv_org_streams_fr.m3u")
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .callTimeout(25, TimeUnit.SECONDS)
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .callTimeout(12, TimeUnit.SECONDS)
         .build()
 
     private val epgClient = OkHttpClient.Builder()
@@ -237,23 +241,78 @@ class IptvRepository(private val context: Context) {
         "crimedistrict" to listOf("CrimeDistrict.fr")
     )
 
+    private fun buildMergedChannels(
+        iptvOrgFr: String,
+        iptvOrgStreamsFr: String,
+        chainesFrText: String,
+        chainesMondeText: String,
+        vavooText: String
+    ): List<IptvChannel> {
+        val primary = parseM3u(iptvOrgFr + "\n" + iptvOrgStreamsFr, sourcePriority = 0)
+            .filter {
+                !foreignRe.containsMatchIn(it.name) &&
+                    !foreignRe.containsMatchIn(it.tvgId) &&
+                    !it.tvgId.contains("france24.fr@english", true) &&
+                    !it.tvgId.contains("france24.fr@arabic", true) &&
+                    !it.tvgId.contains("france24.fr@spanish", true)
+            }
+        val france = parseM3u(chainesFrText, sourcePriority = 1)
+            .filter { !foreignRe.containsMatchIn(it.name) && !foreignRe.containsMatchIn(it.tvgId) }
+        val monde = parseM3u(chainesMondeText, sourcePriority = 2)
+            .filter { !foreignRe.containsMatchIn(it.name) && !foreignRe.containsMatchIn(it.tvgId) }
+        val vavoo = parseM3u(vavooText, sourcePriority = 3)
+            .filter { !foreignRe.containsMatchIn(it.name) && !foreignRe.containsMatchIn(it.tvgId) }
+
+        return BouyguesSorter.sortAndDedupe(primary + france + monde + vavoo)
+    }
+
+    /**
+     * Phase 1 (instantanée, sans réseau) : charge immédiatement les playlists embarquées
+     * + le dernier cache local iptv-org pour ne jamais afficher un écran TV vide.
+     */
+    suspend fun loadCachedOrBundledChannels(): List<IptvChannel> = withContext(Dispatchers.IO) {
+        val vavooText = readAsset("france_c1339bf0.m3u")
+        val chainesFrText = readAsset("chaines-tv-france_aa33765c.m3u")
+        val chainesMondeText = readAsset("chaines-tv-monde-fr.m3u")
+        val cachedFr = runCatching { if (iptvOrgFrCacheFile.exists()) iptvOrgFrCacheFile.readText(Charsets.UTF_8) else "" }.getOrDefault("")
+        val cachedStreams = runCatching { if (iptvOrgStreamsCacheFile.exists()) iptvOrgStreamsCacheFile.readText(Charsets.UTF_8) else "" }.getOrDefault("")
+        buildMergedChannels(cachedFr, cachedStreams, chainesFrText, chainesMondeText, vavooText)
+    }
+
+    /**
+     * Phase 2 (réseau en parallèle) : récupère iptv-org FR (flux adaptatifs Auto en tête),
+     * met en cache disque, puis fusionne dans l'ordre exact :
+     *   0: iptv-org (Auto multi-qualités d'abord)
+     *   1: chaines-tv-france (playlist France)
+     *   2: chaines-tv-monde-fr (playlist Monde FR)
+     *   3: Vavoo (backup -> sans nom -> SD -> HD -> FHD -> 4K)
+     */
     suspend fun loadAllChannels(): List<IptvChannel> = withContext(Dispatchers.IO) {
-        val baseText = readAsset("france_c1339bf0.m3u")
+        val vavooText = readAsset("france_c1339bf0.m3u")
         val chainesFrText = readAsset("chaines-tv-france_aa33765c.m3u")
         val chainesMondeText = readAsset("chaines-tv-monde-fr.m3u")
 
-        val iptvOrgFr = fetchOptionalText("https://iptv-org.github.io/iptv/countries/fr.m3u")
-        val iptvOrgStreamsFr = fetchOptionalText("https://raw.githubusercontent.com/iptv-org/iptv/master/streams/fr.m3u")
+        val (iptvOrgFr, iptvOrgStreamsFr) = coroutineScope {
+            val d1 = async { fetchOptionalText("https://iptv-org.github.io/iptv/countries/fr.m3u") }
+            val d2 = async { fetchOptionalText("https://raw.githubusercontent.com/iptv-org/iptv/master/streams/fr.m3u") }
+            val fresh1 = d1.await()
+            val fresh2 = d2.await()
+            val resolved1 = if (fresh1.contains("#EXTINF", ignoreCase = true)) {
+                runCatching { iptvOrgFrCacheFile.writeText(fresh1, Charsets.UTF_8) }
+                fresh1
+            } else {
+                runCatching { if (iptvOrgFrCacheFile.exists()) iptvOrgFrCacheFile.readText(Charsets.UTF_8) else "" }.getOrDefault("")
+            }
+            val resolved2 = if (fresh2.contains("#EXTINF", ignoreCase = true)) {
+                runCatching { iptvOrgStreamsCacheFile.writeText(fresh2, Charsets.UTF_8) }
+                fresh2
+            } else {
+                runCatching { if (iptvOrgStreamsCacheFile.exists()) iptvOrgStreamsCacheFile.readText(Charsets.UTF_8) else "" }.getOrDefault("")
+            }
+            resolved1 to resolved2
+        }
 
-        val primary = parseM3u(iptvOrgFr + "\n" + iptvOrgStreamsFr, sourcePriority = 0)
-            .filter { !foreignRe.containsMatchIn(it.name) && !foreignRe.containsMatchIn(it.tvgId) && !it.tvgId.contains("france24.fr@english", true) && !it.tvgId.contains("france24.fr@arabic", true) }
-        val secondary = parseM3u(chainesFrText + "\n" + chainesMondeText, sourcePriority = 1)
-            .filter { !foreignRe.containsMatchIn(it.name) && !foreignRe.containsMatchIn(it.tvgId) }
-        val base = parseM3u(baseText, sourcePriority = 2)
-            .filter { !foreignRe.containsMatchIn(it.name) && !foreignRe.containsMatchIn(it.tvgId) }
-
-        val combined = primary + secondary + base
-        BouyguesSorter.sortAndDedupe(combined)
+        buildMergedChannels(iptvOrgFr, iptvOrgStreamsFr, chainesFrText, chainesMondeText, vavooText)
     }
 
     private fun readAsset(name: String): String =

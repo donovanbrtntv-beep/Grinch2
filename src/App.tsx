@@ -309,14 +309,17 @@ export default function App() {
             )
           : [];
         const iptvOrgEntries = [...iptvOrgFr, ...iptvOrgRawFr];
-        const chainesTvEntries = [
-          ...(chainesTvFranceText ? parseRawM3uEntries(chainesTvFranceText).channels : []),
-          ...(chainesMondeFrText ? parseRawM3uEntries(chainesMondeFrText).channels : []),
-        ].filter((c) => !FOREIGN_ENTRY_RE.test(c.name) && !FOREIGN_ENTRY_RE.test(c.tvgId));
+        const chainesTvFranceEntries = (
+          chainesTvFranceText ? parseRawM3uEntries(chainesTvFranceText).channels : []
+        ).filter((c) => !FOREIGN_ENTRY_RE.test(c.name) && !FOREIGN_ENTRY_RE.test(c.tvgId));
+        const chainesMondeFrEntries = (
+          chainesMondeFrText ? parseRawM3uEntries(chainesMondeFrText).channels : []
+        ).filter((c) => !FOREIGN_ENTRY_RE.test(c.name) && !FOREIGN_ENTRY_RE.test(c.tvgId));
         const mergedChannels = mergePrimaryStreamsIntoChannels(
           parsed.channels,
           iptvOrgEntries,
-          chainesTvEntries
+          chainesTvFranceEntries,
+          chainesMondeFrEntries
         );
         setChannels(mergedChannels);
         setActiveChannel(mergedChannels[0]);

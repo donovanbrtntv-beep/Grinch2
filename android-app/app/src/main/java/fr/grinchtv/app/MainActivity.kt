@@ -34,8 +34,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -65,6 +69,7 @@ import fr.grinchtv.app.ui.screens.LiveTvScreen
 import fr.grinchtv.app.ui.screens.WatchlistScreen
 import fr.grinchtv.app.ui.theme.GrinchColors
 import fr.grinchtv.app.ui.theme.GrinchTvTheme
+import fr.grinchtv.app.ui.theme.isTvDevice
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
@@ -78,6 +83,7 @@ class MainActivity : ComponentActivity() {
     private var cinemaPlayPauseSignal by mutableIntStateOf(0)
     private var cinemaSeekSignal by mutableIntStateOf(0)
     private var cinemaSeekDeltaMs by mutableLongStateOf(0L)
+    private var tvKeyModeSignal by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -116,7 +122,8 @@ class MainActivity : ComponentActivity() {
                     overlayToggleSignal = overlayToggleSignal,
                     cinemaPlayPauseSignal = cinemaPlayPauseSignal,
                     cinemaSeekSignal = cinemaSeekSignal,
-                    cinemaSeekDeltaMs = cinemaSeekDeltaMs
+                    cinemaSeekDeltaMs = cinemaSeekDeltaMs,
+                    tvKeyModeSignal = tvKeyModeSignal
                 )
             }
         }
@@ -134,6 +141,15 @@ class MainActivity : ComponentActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_UP,
+                KeyEvent.KEYCODE_DPAD_DOWN,
+                KeyEvent.KEYCODE_DPAD_LEFT,
+                KeyEvent.KEYCODE_DPAD_RIGHT,
+                KeyEvent.KEYCODE_DPAD_CENTER,
+                KeyEvent.KEYCODE_ENTER,
+                KeyEvent.KEYCODE_NUMPAD_ENTER -> tvKeyModeSignal++
+            }
             val tvOpen = viewModel.tvPlayerOpen.value
             val cinemaOpen = viewModel.playbackTarget.value != null
 
@@ -266,14 +282,25 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun GrinchTvNativeApp(
     viewModel: MainViewModel,
     overlayToggleSignal: Int,
     cinemaPlayPauseSignal: Int,
     cinemaSeekSignal: Int,
-    cinemaSeekDeltaMs: Long
+    cinemaSeekDeltaMs: Long,
+    tvKeyModeSignal: Int
 ) {
+    val context = LocalContext.current
+    val inputModeManager = LocalInputModeManager.current
+    val isTv = remember { isTvDevice(context) }
+
+    LaunchedEffect(isTv, tvKeyModeSignal) {
+        if (isTv || tvKeyModeSignal > 0) {
+            runCatching { inputModeManager.requestInputMode(InputMode.Keyboard) }
+        }
+    }
     val activeTab by viewModel.activeTab.collectAsState()
     val introVisible by viewModel.introVisible.collectAsState()
     val searchOpen by viewModel.searchOpen.collectAsState()

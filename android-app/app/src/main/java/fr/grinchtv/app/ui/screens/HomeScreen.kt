@@ -2,10 +2,10 @@ package fr.grinchtv.app.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -15,11 +15,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
@@ -107,9 +106,11 @@ fun HomeScreen(
         return
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 28.dp),
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
         // Hero Banner Carousel
@@ -119,8 +120,7 @@ fun HomeScreen(
             val heroType = hero.resolvedType()
             val inList = watchlist.any { it.type == heroType && it.id == hero.id }
 
-            item {
-                Box(
+            Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(if (isWide) 390.dp else 330.dp)
@@ -319,23 +319,24 @@ fun HomeScreen(
                         }
                     }
                 }
-            }
         }
 
         // Reprendre la lecture
         if (history.isNotEmpty()) {
-            item {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = "Reprendre la lecture",
-                        style = MaterialTheme.typography.titleLarge,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-                    )
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        items(history.take(12), key = { "${it.type}-${it.id}" }) { entry ->
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "Reprendre la lecture",
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    history.take(12).forEach { entry ->
                             val imgUrl = entry.backdrop_path?.let { "https://image.tmdb.org/t/p/w500$it" }
                                 ?: entry.poster_path?.let { "https://image.tmdb.org/t/p/w342$it" }
                             Column(
@@ -411,71 +412,56 @@ fun HomeScreen(
                         }
                     }
                 }
-            }
         }
 
         val cardW = if (isWide) 150.dp else 132.dp
-        item {
-            MediaCarouselRow(
-                title = "Tendances de la semaine",
-                items = home.trending,
-                cardWidth = cardW,
-                onSelect = { viewModel.openDetail(it.resolvedType(), it.id) }
-            )
-        }
-        item {
-            MediaCarouselRow(
-                title = "Films populaires",
-                items = home.popularMovies,
-                cardWidth = cardW,
-                onSeeAll = { viewModel.selectTab(AppTab.MOVIES) },
-                onSelect = { viewModel.openDetail("movie", it.id) }
-            )
-        }
-        item {
-            MediaCarouselRow(
-                title = "Au cinéma actuellement",
-                items = home.nowPlayingMovies,
-                cardWidth = cardW,
-                onSeeAll = { viewModel.selectTab(AppTab.MOVIES) },
-                onSelect = { viewModel.openDetail("movie", it.id) }
-            )
-        }
-        item {
-            MediaCarouselRow(
-                title = "Séries populaires",
-                items = home.popularSeries,
-                cardWidth = cardW,
-                onSeeAll = { viewModel.selectTab(AppTab.SERIES) },
-                onSelect = { viewModel.openDetail("tv", it.id) }
-            )
-        }
-        item {
-            MediaCarouselRow(
-                title = "Animés populaires",
-                items = home.popularAnimes,
-                cardWidth = cardW,
-                onSeeAll = { viewModel.selectTab(AppTab.ANIMES) },
-                onSelect = { viewModel.openDetail("tv", it.id) }
-            )
-        }
-        item {
-            MediaCarouselRow(
-                title = "Films les mieux notés",
-                items = home.topRatedMovies,
-                cardWidth = cardW,
-                onSeeAll = { viewModel.selectTab(AppTab.MOVIES) },
-                onSelect = { viewModel.openDetail("movie", it.id) }
-            )
-        }
-        item {
-            MediaCarouselRow(
-                title = "Séries les mieux notées",
-                items = home.topRatedSeries,
-                cardWidth = cardW,
-                onSeeAll = { viewModel.selectTab(AppTab.SERIES) },
-                onSelect = { viewModel.openDetail("tv", it.id) }
-            )
-        }
+        MediaCarouselRow(
+            title = "Tendances de la semaine",
+            items = home.trending,
+            cardWidth = cardW,
+            onSelect = { viewModel.openDetail(it.resolvedType(), it.id) }
+        )
+        MediaCarouselRow(
+            title = "Films populaires",
+            items = home.popularMovies,
+            cardWidth = cardW,
+            onSeeAll = { viewModel.selectTab(AppTab.MOVIES) },
+            onSelect = { viewModel.openDetail("movie", it.id) }
+        )
+        MediaCarouselRow(
+            title = "Au cinéma actuellement",
+            items = home.nowPlayingMovies,
+            cardWidth = cardW,
+            onSeeAll = { viewModel.selectTab(AppTab.MOVIES) },
+            onSelect = { viewModel.openDetail("movie", it.id) }
+        )
+        MediaCarouselRow(
+            title = "Séries populaires",
+            items = home.popularSeries,
+            cardWidth = cardW,
+            onSeeAll = { viewModel.selectTab(AppTab.SERIES) },
+            onSelect = { viewModel.openDetail("tv", it.id) }
+        )
+        MediaCarouselRow(
+            title = "Animés populaires",
+            items = home.popularAnimes,
+            cardWidth = cardW,
+            onSeeAll = { viewModel.selectTab(AppTab.ANIMES) },
+            onSelect = { viewModel.openDetail("tv", it.id) }
+        )
+        MediaCarouselRow(
+            title = "Films les mieux notés",
+            items = home.topRatedMovies,
+            cardWidth = cardW,
+            onSeeAll = { viewModel.selectTab(AppTab.MOVIES) },
+            onSelect = { viewModel.openDetail("movie", it.id) }
+        )
+        MediaCarouselRow(
+            title = "Séries les mieux notées",
+            items = home.topRatedSeries,
+            cardWidth = cardW,
+            onSeeAll = { viewModel.selectTab(AppTab.SERIES) },
+            onSelect = { viewModel.openDetail("tv", it.id) }
+        )
     }
 }

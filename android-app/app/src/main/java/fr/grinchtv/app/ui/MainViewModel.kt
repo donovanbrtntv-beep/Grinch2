@@ -518,14 +518,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadChannels() {
         viewModelScope.launch {
-            _channelsLoading.value = true
-            val list = runCatching { iptv.loadAllChannels() }.getOrDefault(emptyList())
-            _channels.value = list
-            if (_activeChannel.value == null && list.isNotEmpty()) {
-                _activeChannel.value = list.first()
-            } else {
-                _activeChannel.value?.let { cur ->
-                    list.firstOrNull { it.id == cur.id }?.let { _activeChannel.value = it }
+            if (_channels.value.isEmpty()) {
+                _channelsLoading.value = true
+                val instant = runCatching { iptv.loadCachedOrBundledChannels() }.getOrDefault(emptyList())
+                if (instant.isNotEmpty()) {
+                    _channels.value = instant
+                    if (_activeChannel.value == null) {
+                        _activeChannel.value = instant.first()
+                    }
+                    _channelsLoading.value = false
+                }
+            }
+            val fresh = runCatching { iptv.loadAllChannels() }.getOrDefault(emptyList())
+            if (fresh.isNotEmpty()) {
+                _channels.value = fresh
+                if (_activeChannel.value == null) {
+                    _activeChannel.value = fresh.first()
+                } else {
+                    _activeChannel.value?.let { cur ->
+                        fresh.firstOrNull { it.id == cur.id }?.let { _activeChannel.value = it }
+                    }
                 }
             }
             _channelsLoading.value = false

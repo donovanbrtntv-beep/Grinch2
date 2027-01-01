@@ -184,15 +184,58 @@ object BouyguesSorter {
         return stripped.replace(nonAlnumPlus, "")
     }
 
-    fun getQualityRank(rawName: String): Int {
+    private val backupRe = Regex("\\b(backup|event\\s*only|match\\s*time|live\\s*during\\s*events)\\b", RegexOption.IGNORE_CASE)
+    private val fourKRe = Regex("\\b(4k|uhd|ultra|2160p?)\\b", RegexOption.IGNORE_CASE)
+    private val fhdRe = Regex("\\b(fhd|1080p?)\\b", RegexOption.IGNORE_CASE)
+    private val hdRe = Regex("\\b(hd|720p?)\\b", RegexOption.IGNORE_CASE)
+    private val sdRe = Regex("\\b(sd|480p?|576p?)\\b", RegexOption.IGNORE_CASE)
+
+    /**
+     * Ordre Vavoo strict (croissant, Flux le plus fiable/léger en premier) :
+     * 1: backup / event only / match time
+     * 2: sans nom (aucune mention de qualité)
+     * 3: SD / 480p / 576p
+     * 4: HD / 720p
+     * 5: FHD / 1080p
+     * 6: 4K / UHD / Ultra / 2160p
+     */
+    fun getQualityRank(rawName: String, isExternalSource: Boolean = false): Int {
         val lower = rawName.lowercase()
+        val isBackup = backupRe.containsMatchIn(lower)
+        val is4k = fourKRe.containsMatchIn(lower)
+        val isFhd = fhdRe.containsMatchIn(lower)
+        val isHd = hdRe.containsMatchIn(lower)
+        val isSd = sdRe.containsMatchIn(lower)
+        if (isExternalSource) {
+            return when {
+                isBackup -> 1
+                isSd -> 2
+                isHd -> 4
+                isFhd -> 5
+                is4k -> 6
+                else -> 3
+            }
+        }
         return when {
-            lower.contains("4k") || lower.contains("uhd") -> 4
-            lower.contains("fhd") || lower.contains("1080") -> 3
-            lower.contains("hd") || lower.contains("720") -> 2
-            lower.contains("sd") || lower.contains("480") -> 1
+            isBackup -> 1
+            is4k -> 6
+            isFhd -> 5
+            isHd -> 4
+            isSd -> 3
             else -> 2
         }
+    }
+
+    /**
+     * Priorise les flux HLS adaptatifs multi-qualités (Auto / 360p / 540p / 720p / 1080p)
+     * en tête de iptv-org (et des playlists externes) pour que le sélecteur Auto soit actif par défaut.
+     */
+    fun getAdaptiveQualityPriority(url: String): Int {
+        val lower = url.lowercase()
+        if (!lower.startsWith("https://")) return 0
+        if (lower.contains("cdn-redge.media/") && lower.contains(".m3u8")) return 3
+        if (lower.contains(".amagi.tv/") || (lower.contains("cloudfront.net/") && lower.contains("/master/"))) return 2
+        return 1
     }
 
     private fun lookupMatch(name: String, tvgId: String = ""): Pair<Double, String>? {
@@ -224,18 +267,40 @@ object BouyguesSorter {
     }
 
     fun sortAndDedupe(rawChannels: List<IptvChannel>): List<IptvChannel> {
-        val grouped = LinkedHashMap<String, MutableList<IptvChannel>>()
-        for (ch in rawChannels) {
+        val grouped = LinkedHashMap<String, MutableList<Pair<Int, IptvChannel>>>()
+        rawChannels.forEachIndexed { idx, ch ->
             val (groupKey, _, _) = getGroupInfo(ch.name, ch.tvgId)
-            grouped.getOrPut(groupKey) { mutableListOf() }.add(ch)
+            grouped.getOrPut(groupKey) { mutableListOf() }.add(idx to ch)
         }
 
         val out = mutableListOf<IptvChannel>()
         for ((groupKey, group) in grouped) {
-            val firstOrdered = group.sortedWith(
-                compareBy<IptvChannel> { it.sourcePriority }
-                    .thenByDescending { getQualityRank(it.name) }
-            )
+            // Priority order:
+            //   0 = iptv-org (adaptive Auto multi-quality first, then highest quality)
+            //   1 = chaines-tv-france (playlist France)
+            //   2 = chaines-tv-monde-fr (playlist Monde FR)
+            //   3 = Vavoo (strict ascending: backup -> sans nom -> SD -> HD -> FHD -> 4K)
+            val orderedPairs = group.sortedWith { (idxA, a), (idxB, b) ->
+                if (a.sourcePriority != b.sourcePriority) {
+                    return@sortedWith a.sourcePriority.compareTo(b.sourcePriority)
+                }
+                if (a.sourcePriority >= 3) {
+                    // Vavoo: backup (1) -> sans nom (2) -> SD (3) -> HD (4) -> FHD (5) -> 4K (6)
+                    val rankCmp = getQualityRank(a.name, isExternalSource = false)
+                        .compareTo(getQualityRank(b.name, isExternalSource = false))
+                    if (rankCmp != 0) return@sortedWith rankCmp
+                    return@sortedWith idxA.compareTo(idxB)
+                }
+                // iptv-org / France / Monde FR: adaptive multi-quality Auto stream FIRST
+                val adaptCmp = getAdaptiveQualityPriority(b.url)
+                    .compareTo(getAdaptiveQualityPriority(a.url))
+                if (adaptCmp != 0) return@sortedWith adaptCmp
+                val qCmp = getQualityRank(b.name, isExternalSource = true)
+                    .compareTo(getQualityRank(a.name, isExternalSource = true))
+                if (qCmp != 0) return@sortedWith qCmp
+                idxA.compareTo(idxB)
+            }
+            val firstOrdered = orderedPairs.map { it.second }
             val (_, bouyguesNum, displayName) = getGroupInfo(firstOrdered.first().name, firstOrdered.first().tvgId)
             val seenUrls = LinkedHashSet<String>()
             val streams = mutableListOf<IptvStreamSource>()
@@ -244,7 +309,8 @@ object BouyguesSorter {
                 if (seenUrls.add(normalizedUrl)) {
                     val srcTag = when (item.sourcePriority) {
                         0 -> "iptv-org"
-                        1 -> "Playlist"
+                        1 -> "France"
+                        2 -> "Monde FR"
                         else -> "Vavoo"
                     }
                     streams.add(
@@ -253,7 +319,7 @@ object BouyguesSorter {
                             url = item.url.trim(),
                             label = "Flux ${streams.size + 1} · $srcTag",
                             rawName = item.name,
-                            qualityRank = getQualityRank(item.name),
+                            qualityRank = getQualityRank(item.name, isExternalSource = item.sourcePriority < 3),
                             sourcePriority = item.sourcePriority
                         )
                     )

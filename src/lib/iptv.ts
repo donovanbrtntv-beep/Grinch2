@@ -260,7 +260,8 @@ function getAdaptiveQualityPriority(url: string): number {
 export function mergePrimaryStreamsIntoChannels(
   baseChannels: IptvChannel[],
   iptvOrgEntries: IptvChannel[],
-  chainesTvEntries: IptvChannel[] = []
+  chainesTvFranceEntries: IptvChannel[] = [],
+  chainesMondeFrEntries: IptvChannel[] = []
 ): IptvChannel[] {
   const primaryByGroup = new Map<
     string,
@@ -281,8 +282,8 @@ export function mergePrimaryStreamsIntoChannels(
     list: T[]
   ): T[] =>
     [...list].sort((a, b) => {
-      if (a.adaptivePriority !== b.adaptivePriority) return b.adaptivePriority - a.adaptivePriority;
       if (a.sourcePriority !== b.sourcePriority) return a.sourcePriority - b.sourcePriority;
+      if (a.adaptivePriority !== b.adaptivePriority) return b.adaptivePriority - a.adaptivePriority;
       return b.qualityRank - a.qualityRank;
     });
 
@@ -306,7 +307,8 @@ export function mergePrimaryStreamsIntoChannels(
   };
 
   registerEntries(iptvOrgEntries, 1);
-  registerEntries(chainesTvEntries, 2);
+  registerEntries(chainesTvFranceEntries, 2);
+  registerEntries(chainesMondeFrEntries, 3);
 
   const existingIds = new Set(baseChannels.map((c) => c.id));
   const merged = baseChannels.map((ch) => {

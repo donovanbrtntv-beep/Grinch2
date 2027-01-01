@@ -334,10 +334,10 @@ function cleanKeepingFrance(raw: string): string {
 export function getStreamQualityRank(rawName: string, isExternalSource = false): number {
   const lower = rawName.toLowerCase();
   const isBackupOrEvent = /\b(backup|event only|match time|live during events|match time)\b/.test(lower);
-  const is4k = /\b(uhd|4k|ultra)\b/.test(lower);
+  const is4k = /\b(uhd|4k|ultra|2160p?)\b/.test(lower);
   const isFhd = /\b(fhd|1080p?)\b/.test(lower);
   const isHd = /\b(hd|720p?)\b/.test(lower);
-  const isSd = /\bsd\b/.test(lower);
+  const isSd = /\b(sd|480p?|576p?)\b/.test(lower);
 
   if (isExternalSource) {
     if (isBackupOrEvent) return 1;

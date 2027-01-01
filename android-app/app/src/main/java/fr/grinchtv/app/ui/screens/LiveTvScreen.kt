@@ -1,13 +1,14 @@
 package fr.grinchtv.app.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,16 +16,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.lazy.itemsIndexed as lazyRowItemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Refresh
@@ -37,16 +35,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -66,8 +65,10 @@ import fr.grinchtv.app.ui.theme.GrinchColors
 import fr.grinchtv.app.ui.theme.isTvDevice
 import fr.grinchtv.app.ui.theme.tvFocusable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.Calendar
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LiveTvScreen(
     viewModel: MainViewModel,
@@ -88,9 +89,14 @@ fun LiveTvScreen(
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf("Toutes") }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    val gridState = rememberLazyGridState()
+    var localPage by remember { mutableIntStateOf(0) }
+    val scrollState = rememberScrollState()
+    val scope = rememberCoroutineScope()
     val restoreFocusRequester = remember { FocusRequester() }
     var pendingFocusTargetId by remember { mutableStateOf<String?>(null) }
+
+    val cols = if (isWide) 3 else 1
+    val pageSize = if (isWide) 24 else 20
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -126,7 +132,16 @@ fun LiveTvScreen(
         }
     }
 
-    // When returning from LiveTvPlayerScreen, scroll & restore D-pad focus right onto the channel card watched
+    LaunchedEffect(selectedCategory, searchQuery, tonightMode) {
+        localPage = 0
+        scrollState.scrollTo(0)
+    }
+
+    val totalPages = if (filtered.isEmpty()) 1 else ((filtered.size - 1) / pageSize) + 1
+    val safePage = localPage.coerceIn(0, (totalPages - 1).coerceAtLeast(0))
+    val pageItems = filtered.drop(safePage * pageSize).take(pageSize)
+
+    // When returning from LiveTvPlayerScreen, jump to the channel's page & restore D-pad focus onto it
     LaunchedEffect(restoreFocusId, channels.size) {
         val targetId = restoreFocusId ?: return@LaunchedEffect
         if (channels.isEmpty()) return@LaunchedEffect
@@ -142,7 +157,7 @@ fun LiveTvScreen(
         val targetId = pendingFocusTargetId ?: return@LaunchedEffect
         val targetIndex = filtered.indexOfFirst { it.id == targetId }
         if (targetIndex < 0) return@LaunchedEffect
-        runCatching { gridState.scrollToItem(targetIndex) }
+        localPage = targetIndex / pageSize
         delay(120L)
         runCatching { restoreFocusRequester.requestFocus() }
         delay(80L)
@@ -164,14 +179,13 @@ fun LiveTvScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(top = 8.dp),
+            .verticalScroll(scrollState)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         // Header row
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -214,76 +228,179 @@ fun LiveTvScreen(
         }
 
         // Inline search bar (keyboard only opens on explicit OK/click on TV!)
-        Box(modifier = Modifier.padding(horizontal = 16.dp)) {
-            NativeInputField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = if (isTv) "Appuyez sur OK pour chercher une chaîne ou un numéro…" else "Rechercher une chaîne TV ou un numéro…",
-                isTv = isTv
-            )
-        }
+        NativeInputField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            placeholder = if (isTv) "Appuyez sur OK pour chercher une chaîne ou un numéro…" else "Rechercher une chaîne TV ou un numéro…",
+            isTv = isTv
+        )
 
-        // Categories strip
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(7.dp)
-        ) {
-            lazyRowItemsIndexed(categories, key = { _, cat -> cat }) { _, cat ->
-                FilterChipItem(
-                    label = if (cat == "Favoris") "Favoris (${favorites.size})" else cat,
-                    selected = selectedCategory == cat,
-                    onClick = { selectedCategory = cat }
-                )
+        // Categories (eager FlowRow on TV so EVERY category chip is visible & directly selectable!)
+        if (isWide) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                categories.forEach { cat ->
+                    FilterChipItem(
+                        label = if (cat == "Favoris") "Favoris (${favorites.size})" else cat,
+                        selected = selectedCategory == cat,
+                        onClick = { selectedCategory = cat }
+                    )
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                categories.forEach { cat ->
+                    FilterChipItem(
+                        label = if (cat == "Favoris") "Favoris (${favorites.size})" else cat,
+                        selected = selectedCategory == cat,
+                        onClick = { selectedCategory = cat }
+                    )
+                }
             }
         }
 
         if (channelsLoading && channels.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(260.dp),
+                contentAlignment = Alignment.Center
+            ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     CircularProgressIndicator(color = GrinchColors.AccentBright)
                     Text("Chargement des chaînes françaises…", color = GrinchColors.TextSecondary, fontSize = 13.sp)
                 }
             }
         } else if (filtered.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(220.dp),
+                contentAlignment = Alignment.Center
+            ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Rounded.Tv, contentDescription = null, tint = GrinchColors.TextMuted, modifier = Modifier.size(40.dp))
                     Text("Aucune chaîne trouvée", color = GrinchColors.TextSecondary)
                 }
             }
         } else {
-            LazyVerticalGrid(
-                state = gridState,
-                columns = GridCells.Adaptive(if (isWide) 270.dp else 230.dp),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxSize()
+            // Eager chunked grid (zero LazyVerticalGrid -> 100% native D-pad focus across ALL TV boxes!)
+            val rows = pageItems.chunked(cols)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                itemsIndexed(filtered, key = { _, ch -> ch.id }) { _, ch ->
-                    val primaryUrl = remember(ch.id, healthRev) {
-                        viewModel.getSortedStreams(ch).firstOrNull()?.url ?: ch.url
+                rows.forEach { rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        rowItems.forEach { ch ->
+                            val primaryUrl = remember(ch.id, healthRev) {
+                                viewModel.getSortedStreams(ch).firstOrNull()?.url ?: ch.url
+                            }
+                            val streamDelay = remember(primaryUrl, delayRev) {
+                                viewModel.getStreamDelayMs(primaryUrl)
+                            }
+                            val isLastWatched = ch.id == lastWatchedId
+                            val isRestoreTarget = ch.id == pendingFocusTargetId
+                            Box(modifier = Modifier.weight(1f)) {
+                                ChannelCard(
+                                    channel = ch,
+                                    logoUrl = viewModel.getChannelLogo(ch),
+                                    fallbackLogoUrl = viewModel.getChannelFallbackLogo(ch),
+                                    isFavorite = favorites.contains(ch.id),
+                                    isLastWatched = isLastWatched,
+                                    isTv = isTv,
+                                    cardModifier = if (isRestoreTarget) Modifier.focusRequester(restoreFocusRequester) else Modifier,
+                                    tonightMode = tonightMode,
+                                    nowNext = viewModel.getNowNext(ch, nowMs - streamDelay),
+                                    evening = if (tonightMode) viewModel.getEveningPrograms(ch, tonightTargetMs) else null,
+                                    onOpen = { viewModel.selectChannel(ch, openFullscreen = true) },
+                                    onToggleFav = { viewModel.toggleTvFavorite(ch.id) }
+                                )
+                            }
+                        }
+                        repeat((cols - rowItems.size).coerceAtLeast(0)) {
+                            Spacer(Modifier.weight(1f))
+                        }
                     }
-                    val streamDelay = remember(primaryUrl, delayRev) {
-                        viewModel.getStreamDelayMs(primaryUrl)
-                    }
-                    val isLastWatched = ch.id == lastWatchedId
-                    val isRestoreTarget = ch.id == pendingFocusTargetId
-                    ChannelCard(
-                        channel = ch,
-                        logoUrl = viewModel.getChannelLogo(ch),
-                        fallbackLogoUrl = viewModel.getChannelFallbackLogo(ch),
-                        isFavorite = favorites.contains(ch.id),
-                        isLastWatched = isLastWatched,
-                        isTv = isTv,
-                        cardModifier = if (isRestoreTarget) Modifier.focusRequester(restoreFocusRequester) else Modifier,
-                        tonightMode = tonightMode,
-                        nowNext = viewModel.getNowNext(ch, nowMs - streamDelay),
-                        evening = if (tonightMode) viewModel.getEveningPrograms(ch, tonightTargetMs) else null,
-                        onOpen = { viewModel.selectChannel(ch, openFullscreen = true) },
-                        onToggleFav = { viewModel.toggleTvFavorite(ch.id) }
-                    )
                 }
+            }
+
+            if (totalPages > 1) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp, bottom = 22.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (safePage > 0) {
+                        Row(
+                            modifier = Modifier
+                                .tvFocusable(
+                                    shape = RoundedCornerShape(10.dp),
+                                    unfocusedBorderColor = GrinchColors.BorderLight,
+                                    onClick = {
+                                        localPage = (safePage - 1).coerceAtLeast(0)
+                                        scope.launch { scrollState.animateScrollTo(0) }
+                                    }
+                                )
+                                .background(GrinchColors.SurfaceElevated, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, tint = GrinchColors.TextPrimary, modifier = Modifier.size(16.dp))
+                            Text("Précédent", color = GrinchColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        }
+                        Spacer(Modifier.size(12.dp))
+                    }
+
+                    Text(
+                        text = "Page ${safePage + 1} / $totalPages",
+                        color = GrinchColors.TextSecondary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 10.dp)
+                    )
+
+                    if (safePage + 1 < totalPages) {
+                        Spacer(Modifier.size(12.dp))
+                        Row(
+                            modifier = Modifier
+                                .tvFocusable(
+                                    shape = RoundedCornerShape(10.dp),
+                                    unfocusedBorderColor = GrinchColors.Accent.copy(alpha = 0.6f),
+                                    onClick = {
+                                        localPage = (safePage + 1).coerceAtMost(totalPages - 1)
+                                        scope.launch { scrollState.animateScrollTo(0) }
+                                    }
+                                )
+                                .background(GrinchColors.SurfaceElevated, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 18.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text("Suivant", color = GrinchColors.AccentBright, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null, tint = GrinchColors.AccentBright, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            } else {
+                Spacer(Modifier.height(20.dp))
             }
         }
     }
@@ -370,96 +487,96 @@ private fun ChannelCard(
                 }
             }
 
-        if (tonightMode) {
-            val first = evening?.first
-            val second = evening?.second
-            if (first != null || second != null) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    first?.let { prog ->
-                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
+            if (tonightMode) {
+                val first = evening?.first
+                val second = evening?.second
+                if (first != null || second != null) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        first?.let { prog ->
+                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "1re partie",
+                                        color = GrinchColors.AccentBright,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = formatEpgTime(prog.start),
+                                        color = GrinchColors.AccentBright,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                                 Text(
-                                    text = "1re partie",
-                                    color = GrinchColors.AccentBright,
-                                    fontSize = 9.5.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = formatEpgTime(prog.start),
-                                    color = GrinchColors.AccentBright,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            Text(
-                                text = prog.title,
-                                color = GrinchColors.TextPrimary,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    second?.let { prog ->
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(GrinchColors.SurfaceElevated, RoundedCornerShape(6.dp))
-                                .padding(horizontal = 7.dp, vertical = 4.dp),
-                            verticalArrangement = Arrangement.spacedBy(1.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "2e partie",
-                                    color = GrinchColors.TextSecondary,
-                                    fontSize = 9.5.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = formatEpgTime(prog.start),
-                                    color = GrinchColors.TextSecondary,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold
+                                    text = prog.title,
+                                    color = GrinchColors.TextPrimary,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            Text(
-                                text = prog.title,
-                                color = GrinchColors.TextSecondary,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                        }
+                        second?.let { prog ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(GrinchColors.SurfaceElevated, RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 7.dp, vertical = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(1.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "2e partie",
+                                        color = GrinchColors.TextSecondary,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = formatEpgTime(prog.start),
+                                        color = GrinchColors.TextSecondary,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                Text(
+                                    text = prog.title,
+                                    color = GrinchColors.TextSecondary,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
+                } else {
+                    Text("Programme du soir non renseigné", color = GrinchColors.TextMuted, fontSize = 11.sp)
                 }
             } else {
-                Text("Programme du soir non renseigné", color = GrinchColors.TextMuted, fontSize = 11.sp)
+                val cur = nowNext.current
+                if (cur != null) {
+                    Text(
+                        text = "${formatEpgTime(cur.start)} · ${cur.title}",
+                        color = GrinchColors.TextSecondary,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    LiveEpgProgressBar(progress = nowNext.progress, height = 4.dp)
+                } else {
+                    Text("En direct", color = GrinchColors.TextMuted, fontSize = 11.sp)
+                    Spacer(Modifier.height(4.dp))
+                }
             }
-        } else {
-            val cur = nowNext.current
-            if (cur != null) {
-                Text(
-                    text = "${formatEpgTime(cur.start)} · ${cur.title}",
-                    color = GrinchColors.TextSecondary,
-                    fontSize = 11.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                LiveEpgProgressBar(progress = nowNext.progress, height = 4.dp)
-            } else {
-                Text("En direct", color = GrinchColors.TextMuted, fontSize = 11.sp)
-                Spacer(Modifier.height(4.dp))
-            }
-        }
         }
 
         // Sibling favorite heart: NEVER nested inside the focusable card so OK/tap on the card always opens the channel.

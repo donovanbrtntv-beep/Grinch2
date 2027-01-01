@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -23,12 +22,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -38,6 +31,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
@@ -455,20 +449,29 @@ fun SearchModal(
                     }
                 }
             } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
                     if (channelMatches.isNotEmpty()) {
-                        item {
+                        Column {
                             Text(
                                 text = "Chaînes TV en direct (${channelMatches.size})",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = GrinchColors.AccentBright
                             )
                             Spacer(Modifier.height(8.dp))
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                items(channelMatches, key = { it.id }) { ch ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                channelMatches.forEach { ch ->
                                     SearchChannelCard(
                                         channel = ch,
                                         logoUrl = viewModel.getChannelLogo(ch),
@@ -483,43 +486,39 @@ fun SearchModal(
                         }
                     }
 
-                    item {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text(
-                                text = "Films, Séries & Animés (${mediaResults.size})",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = GrinchColors.TextPrimary
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Films, Séries & Animés (${mediaResults.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = GrinchColors.TextPrimary
+                        )
+                        if (loading) {
+                            CircularProgressIndicator(
+                                color = GrinchColors.AccentBright,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp)
                             )
-                            if (loading) {
-                                CircularProgressIndicator(
-                                    color = GrinchColors.AccentBright,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
                         }
                     }
 
                     if (!loading && mediaResults.isEmpty() && channelMatches.isEmpty()) {
-                        item {
-                            Text(
-                                text = "Aucun résultat pour « $query ».",
-                                color = GrinchColors.TextSecondary,
-                                fontSize = 14.sp
-                            )
-                        }
+                        Text(
+                            text = "Aucun résultat pour « $query ».",
+                            color = GrinchColors.TextSecondary,
+                            fontSize = 14.sp
+                        )
                     }
 
                     val chunked = mediaResults.chunked(4)
-                    items(chunked.size) { rowIdx ->
+                    chunked.forEach { rowItems ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            chunked[rowIdx].forEach { m ->
+                            rowItems.forEach { m ->
                                 MediaPosterCard(
                                     media = m,
                                     width = null,
@@ -532,7 +531,7 @@ fun SearchModal(
                                     onClick = { viewModel.openDetail(m.resolvedType(), m.id) }
                                 )
                             }
-                            repeat((4 - chunked[rowIdx].size).coerceAtLeast(0)) {
+                            repeat((4 - rowItems.size).coerceAtLeast(0)) {
                                 Spacer(Modifier.weight(1f))
                             }
                         }
@@ -619,8 +618,10 @@ fun MediaDetailModal(
     var camHdInfo by remember(type, id) { mutableStateOf<MovieCamHdEstimate?>(null) }
 
     var selectedSeason by remember(type, id) { mutableIntStateOf(1) }
+    var episodePage by remember(type, id, selectedSeason) { mutableIntStateOf(0) }
     var episodes by remember(type, id, selectedSeason) { mutableStateOf<List<TmdbEpisode>>(emptyList()) }
     var episodesLoading by remember(type, id, selectedSeason) { mutableStateOf(false) }
+    val detailScrollState = rememberScrollState()
     val playBtnFocus = remember { FocusRequester() }
 
     val inWatchlist = watchlist.any { it.type == type && it.id == id }
@@ -722,13 +723,14 @@ fun MediaDetailModal(
                     val epProgSec = progressSecMap[id].orEmpty()
                     val epDurSec = durationSecMap[id].orEmpty()
 
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = 36.dp)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(detailScrollState)
+                            .padding(bottom = 36.dp)
                     ) {
                         // Backdrop hero
-                        item {
-                            Box(
+                        Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(370.dp)
@@ -925,11 +927,10 @@ fun MediaDetailModal(
                                         }
                                     }
                                 }
-                            }
                         }
 
                         // Action Buttons + Progress + Overview
-                        item {
+                        run {
                             val histEntry = history.firstOrNull { it.type == type && it.id == id }
                             val movieProgSec = if (type == "movie") {
                                 movieProgressSecMap[id] ?: (histEntry?.let { it.progressSeconds ?: ((it.progressMinutes ?: 0) * 60) } ?: 0)
@@ -1147,86 +1148,93 @@ fun MediaDetailModal(
 
                         // Seasons & Episodes (TV / Anime)
                         if (type == "tv" && validSeasons.isNotEmpty()) {
-                            item {
-                                Column(
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(top = 12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                        .padding(horizontal = 20.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 20.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text("Épisodes", style = MaterialTheme.typography.titleLarge)
-                                        if (episodes.isNotEmpty()) {
-                                            val allWatched = episodes.all { epWatchedList.contains("${selectedSeason}x${it.episode_number}") }
-                                            Row(
-                                                modifier = Modifier
-                                                    .tvFocusable(
-                                                        shape = RoundedCornerShape(7.dp),
-                                                        unfocusedBorderColor = GrinchColors.BorderLight,
-                                                        onClick = {
-                                                            viewModel.markSeasonWatched(
-                                                                id,
-                                                                selectedSeason,
-                                                                episodes.map { it.episode_number },
-                                                                !allWatched
-                                                            )
-                                                        }
-                                                    )
-                                                    .background(GrinchColors.SurfaceElevated, RoundedCornerShape(7.dp))
-                                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                            ) {
-                                                Icon(
-                                                    if (allWatched) Icons.Rounded.CheckCircle else Icons.Rounded.Check,
-                                                    contentDescription = null,
-                                                    tint = GrinchColors.AccentBright,
-                                                    modifier = Modifier.size(15.dp)
+                                    Text("Épisodes", style = MaterialTheme.typography.titleLarge)
+                                    if (episodes.isNotEmpty()) {
+                                        val allWatched = episodes.all { epWatchedList.contains("${selectedSeason}x${it.episode_number}") }
+                                        Row(
+                                            modifier = Modifier
+                                                .tvFocusable(
+                                                    shape = RoundedCornerShape(7.dp),
+                                                    unfocusedBorderColor = GrinchColors.BorderLight,
+                                                    onClick = {
+                                                        viewModel.markSeasonWatched(
+                                                            id,
+                                                            selectedSeason,
+                                                            episodes.map { it.episode_number },
+                                                            !allWatched
+                                                        )
+                                                    }
                                                 )
-                                                Text(
-                                                    if (allWatched) "Saison vue" else "Marquer saison vue",
-                                                    color = GrinchColors.TextPrimary,
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.SemiBold
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    LazyRow(
-                                        contentPadding = PaddingValues(horizontal = 20.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        items(validSeasons, key = { it.season_number }) { s ->
-                                            FilterChipItem(
-                                                label = "Saison ${s.season_number}",
-                                                selected = s.season_number == selectedSeason,
-                                                onClick = { selectedSeason = s.season_number }
+                                                .background(GrinchColors.SurfaceElevated, RoundedCornerShape(7.dp))
+                                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Icon(
+                                                if (allWatched) Icons.Rounded.CheckCircle else Icons.Rounded.Check,
+                                                contentDescription = null,
+                                                tint = GrinchColors.AccentBright,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Text(
+                                                if (allWatched) "Saison vue" else "Marquer saison vue",
+                                                color = GrinchColors.TextPrimary,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold
                                             )
                                         }
+                                    }
+                                }
+
+                                FlowRow(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 20.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    validSeasons.forEach { s ->
+                                        FilterChipItem(
+                                            label = "Saison ${s.season_number}",
+                                            selected = s.season_number == selectedSeason,
+                                            onClick = { selectedSeason = s.season_number }
+                                        )
                                     }
                                 }
                             }
 
                             if (episodesLoading) {
-                                item {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(24.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        CircularProgressIndicator(color = GrinchColors.AccentBright, modifier = Modifier.size(24.dp))
-                                    }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(24.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(color = GrinchColors.AccentBright, modifier = Modifier.size(24.dp))
                                 }
                             } else {
-                                items(episodes, key = { "${selectedSeason}x${it.episode_number}" }) { ep ->
+                                val epPageSize = 40
+                                val totalEpPages = ((episodes.size - 1) / epPageSize + 1).coerceAtLeast(1)
+                                val safeEpPage = episodePage.coerceIn(0, totalEpPages - 1)
+                                val visibleEpisodes = if (episodes.size > epPageSize) {
+                                    episodes.drop(safeEpPage * epPageSize).take(epPageSize)
+                                } else {
+                                    episodes
+                                }
+                                visibleEpisodes.forEach { ep ->
                                     val epKey = "${selectedSeason}x${ep.episode_number}"
                                     val watched = epWatchedList.contains(epKey)
                                     val secProg = epProgSec[epKey] ?: ((epProg[epKey] ?: 0) * 60)
@@ -1380,72 +1388,125 @@ fun MediaDetailModal(
                                         }
                                     }
                                 }
+                                if (totalEpPages > 1) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 20.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (safeEpPage > 0) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .tvFocusable(
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        unfocusedBorderColor = GrinchColors.BorderLight,
+                                                        onClick = { episodePage = safeEpPage - 1 }
+                                                    )
+                                                    .background(GrinchColors.SurfaceElevated, RoundedCornerShape(8.dp))
+                                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, tint = GrinchColors.TextPrimary, modifier = Modifier.size(16.dp))
+                                                Text("Précédent", color = GrinchColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                            }
+                                            Spacer(Modifier.width(12.dp))
+                                        }
+                                        Text(
+                                            text = "Épisodes ${safeEpPage * epPageSize + 1}–${(safeEpPage * epPageSize + visibleEpisodes.size).coerceAtMost(episodes.size)} / ${episodes.size}",
+                                            color = GrinchColors.TextSecondary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                        if (safeEpPage < totalEpPages - 1) {
+                                            Spacer(Modifier.width(12.dp))
+                                            Row(
+                                                modifier = Modifier
+                                                    .tvFocusable(
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        unfocusedBorderColor = GrinchColors.BorderLight,
+                                                        onClick = { episodePage = safeEpPage + 1 }
+                                                    )
+                                                    .background(GrinchColors.SurfaceElevated, RoundedCornerShape(8.dp))
+                                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text("Suivant", color = GrinchColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                                Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null, tint = GrinchColors.TextPrimary, modifier = Modifier.size(16.dp))
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
 
                         // Cast (clickable -> Person filmography)
                         val cast = d.credits?.cast.orEmpty().take(18)
                         if (cast.isNotEmpty()) {
-                            item {
-                                Column(modifier = Modifier.padding(top = 18.dp)) {
-                                    Text(
-                                        text = "Distribution",
-                                        style = MaterialTheme.typography.titleLarge,
-                                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
-                                    )
-                                    LazyRow(
-                                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        items(cast, key = { it.id }) { member ->
-                                            Column(
+                            Column(modifier = Modifier.padding(top = 18.dp)) {
+                                Text(
+                                    text = "Distribution",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    cast.forEach { member ->
+                                        Column(
+                                            modifier = Modifier
+                                                .width(96.dp)
+                                                .tvFocusable(
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    unfocusedBorderColor = GrinchColors.Border,
+                                                    onClick = { viewModel.openPerson(member.id) }
+                                                )
+                                                .background(GrinchColors.Surface, RoundedCornerShape(10.dp))
+                                                .padding(6.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Box(
                                                 modifier = Modifier
-                                                    .width(96.dp)
-                                                    .tvFocusable(
-                                                        shape = RoundedCornerShape(10.dp),
-                                                        unfocusedBorderColor = GrinchColors.Border,
-                                                        onClick = { viewModel.openPerson(member.id) }
-                                                    )
-                                                    .background(GrinchColors.Surface, RoundedCornerShape(10.dp))
-                                                    .padding(6.dp),
-                                                horizontalAlignment = Alignment.CenterHorizontally,
-                                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                                                    .size(66.dp)
+                                                    .clip(CircleShape)
+                                                    .background(GrinchColors.SurfaceElevated),
+                                                contentAlignment = Alignment.Center
                                             ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(66.dp)
-                                                        .clip(CircleShape)
-                                                        .background(GrinchColors.SurfaceElevated),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    if (member.profileUrl() != null) {
-                                                        AsyncImage(
-                                                            model = member.profileUrl(),
-                                                            contentDescription = member.name,
-                                                            contentScale = ContentScale.Crop,
-                                                            modifier = Modifier.fillMaxSize()
-                                                        )
-                                                    } else {
-                                                        Icon(Icons.Rounded.Person, contentDescription = null, tint = GrinchColors.TextMuted)
-                                                    }
+                                                if (member.profileUrl() != null) {
+                                                    AsyncImage(
+                                                        model = member.profileUrl(),
+                                                        contentDescription = member.name,
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier.fillMaxSize()
+                                                    )
+                                                } else {
+                                                    Icon(Icons.Rounded.Person, contentDescription = null, tint = GrinchColors.TextMuted)
                                                 }
+                                            }
+                                            Text(
+                                                text = member.name,
+                                                color = GrinchColors.TextPrimary,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (member.character.isNotBlank()) {
                                                 Text(
-                                                    text = member.name,
-                                                    color = GrinchColors.TextPrimary,
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.SemiBold,
+                                                    text = member.character,
+                                                    color = GrinchColors.TextMuted,
+                                                    fontSize = 10.sp,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
-                                                if (member.character.isNotBlank()) {
-                                                    Text(
-                                                        text = member.character,
-                                                        color = GrinchColors.TextMuted,
-                                                        fontSize = 10.sp,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                }
                                             }
                                         }
                                     }
@@ -1455,28 +1516,24 @@ fun MediaDetailModal(
 
                         // Collection / Franchise
                         if (collectionParts.size > 1) {
-                            item {
-                                Spacer(Modifier.height(14.dp))
-                                MediaCarouselRow(
-                                    title = collectionName ?: "Dans la même saga",
-                                    items = collectionParts,
-                                    cardWidth = 128.dp,
-                                    onSelect = { viewModel.openDetail("movie", it.id) }
-                                )
-                            }
+                            Spacer(Modifier.height(14.dp))
+                            MediaCarouselRow(
+                                title = collectionName ?: "Dans la même saga",
+                                items = collectionParts,
+                                cardWidth = 128.dp,
+                                onSelect = { viewModel.openDetail("movie", it.id) }
+                            )
                         }
 
                         // Recommendations
                         if (recs.isNotEmpty()) {
-                            item {
-                                Spacer(Modifier.height(14.dp))
-                                MediaCarouselRow(
-                                    title = "Titres similaires",
-                                    items = recs,
-                                    cardWidth = 128.dp,
-                                    onSelect = { viewModel.openDetail(it.resolvedType(type), it.id) }
-                                )
-                            }
+                            Spacer(Modifier.height(14.dp))
+                            MediaCarouselRow(
+                                title = "Titres similaires",
+                                items = recs,
+                                cardWidth = 128.dp,
+                                onSelect = { viewModel.openDetail(it.resolvedType(type), it.id) }
+                            )
                         }
                     }
 
@@ -1551,21 +1608,34 @@ fun PersonFilmographyModal(
                 }
             } else if (person != null) {
                 val p = person!!
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(130.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.fillMaxSize()
+                val rows = p.credits.take(60).chunked(5)
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    items(p.credits, key = { "${it.resolvedType()}-${it.id}" }) { m ->
-                        MediaPosterCard(
-                            media = m,
-                            width = null,
-                            onClick = {
-                                onDismiss()
-                                viewModel.openDetail(m.resolvedType(), m.id)
+                    rows.forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            rowItems.forEach { m ->
+                                MediaPosterCard(
+                                    media = m,
+                                    width = null,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        onDismiss()
+                                        viewModel.openDetail(m.resolvedType(), m.id)
+                                    }
+                                )
                             }
-                        )
+                            repeat((5 - rowItems.size).coerceAtLeast(0)) {
+                                Spacer(Modifier.weight(1f))
+                            }
+                        }
                     }
                 }
             }
