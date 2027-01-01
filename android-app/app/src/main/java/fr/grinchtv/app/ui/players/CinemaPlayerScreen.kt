@@ -910,7 +910,7 @@ fun CinemaPlayerScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .then(if (activeStream == null) Modifier.background(Color.Black) else Modifier)
     ) {
         // 1) Pure Native Media3 ExoPlayer surface
         if (activeStream != null) {

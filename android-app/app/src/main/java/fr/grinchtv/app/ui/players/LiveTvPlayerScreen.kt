@@ -496,9 +496,7 @@ fun LiveTvPlayerScreen(
     }
 
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
+        modifier = Modifier.fillMaxSize()
     ) {
         // Native Media3 ExoPlayer surface (non-focusable so D-pad NEVER gets trapped on it!)
         AndroidView(
