@@ -305,6 +305,7 @@ object StreamExtractor {
             PlayerSource.MOVIX -> extractMovix(target, userAgent, maxCandidates)
             PlayerSource.WIFLIX -> extractWiflix(target, userAgent, maxCandidates)
             PlayerSource.FRENCHSTREAM -> extractFrenchStream(target, userAgent, maxCandidates)
+            PlayerSource.FREMBED -> extractFrembed(target, userAgent, maxCandidates)
         }
     }
 

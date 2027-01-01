@@ -283,7 +283,8 @@ class TmdbRepository {
             PlayerSource.NYXORA,
             PlayerSource.MOVIX,
             PlayerSource.WIFLIX,
-            PlayerSource.FRENCHSTREAM -> true
+            PlayerSource.FRENCHSTREAM,
+            PlayerSource.FREMBED -> true
         }
     }
 

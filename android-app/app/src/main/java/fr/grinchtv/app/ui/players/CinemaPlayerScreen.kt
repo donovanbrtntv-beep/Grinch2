@@ -202,7 +202,8 @@ fun CinemaPlayerScreen(
             PlayerSource.BLINKFLUX,
             PlayerSource.MOVIX,
             PlayerSource.WIFLIX,
-            PlayerSource.FRENCHSTREAM
+            PlayerSource.FRENCHSTREAM,
+            PlayerSource.FREMBED
         )
     }
 

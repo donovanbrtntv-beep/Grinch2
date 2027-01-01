@@ -18,7 +18,8 @@ enum class PlayerSource(val label: String) {
     BLINKFLUX("BlinkFlux MP4"),
     MOVIX("Movix"),
     WIFLIX("Wiflix (Flemmix)"),
-    FRENCHSTREAM("FrenchStream (fs2)")
+    FRENCHSTREAM("FrenchStream (fs2)"),
+    FREMBED("Frembed")
 }
 
 @Serializable

@@ -1093,6 +1093,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             PlayerSource.WIFLIX -> "https://flemmix.mobi/"
             PlayerSource.FRENCHSTREAM -> "https://fs2.site/"
+            PlayerSource.FREMBED -> {
+                val s = target.season.coerceAtLeast(1)
+                val e = target.episode.coerceAtLeast(1)
+                if (target.type == "movie") "https://frembed.blog/embed/movie/${target.id}"
+                else "https://frembed.blog/embed/serie/${target.id}?sa=$s&epi=$e"
+            }
         }
     }
 
