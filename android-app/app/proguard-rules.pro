@@ -2,11 +2,13 @@
 -keep class fr.grinchtv.app.** { *; }
 -keep class kotlinx.serialization.** { *; }
 
-# Keep Media3 / ExoPlayer classes, extractors, datasources, and UI views in release builds
+# Keep Media3 / ExoPlayer classes, extractors, datasources, Guava, and UI views in release builds
 -keep class androidx.media3.** { *; }
 -keepclassmembers class androidx.media3.** { *; }
 -keep interface androidx.media3.** { *; }
+-keep class com.google.common.** { *; }
 -dontwarn androidx.media3.**
+-dontwarn com.google.common.**
 
 # Keep OkHttp & Okio networking classes (used by Media3 OkHttpDataSource & StreamExtractor)
 -keep class okhttp3.** { *; }

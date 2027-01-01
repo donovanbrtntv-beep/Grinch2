@@ -1,6 +1,7 @@
 package fr.grinchtv.app.ui.players
 
 import android.net.Uri
+import android.view.LayoutInflater
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
@@ -74,16 +75,20 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
-import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import fr.grinchtv.app.R
+import fr.grinchtv.app.data.GrinchDohDns
 import fr.grinchtv.app.data.IptvChannel
 import fr.grinchtv.app.data.StreamFailureKind
 import fr.grinchtv.app.data.StreamHealthStatus
@@ -124,6 +129,7 @@ fun LiveTvPlayerScreen(
     val favorites by viewModel.tvFavorites.collectAsState()
     val epgGuide by viewModel.epgGuide.collectAsState()
     val healthRev by viewModel.healthRevision.collectAsState()
+    val delayRev by viewModel.delayRevision.collectAsState()
 
     val channel = activeChannel ?: channels.firstOrNull()
     if (channel == null) {
@@ -165,11 +171,12 @@ fun LiveTvPlayerScreen(
     val channelsDrawerCloseFocus = remember { FocusRequester() }
 
     val activeStream = sortedStreams.getOrNull(streamIndex) ?: channel.allStreams.first()
+    var liveMeasuredDelayMs by remember(activeStream.url) { mutableStateOf<Long?>(null) }
     var qualityOptions by remember(channel.id, streamIndex, usePlatformHttp, useProxyFallback) { mutableStateOf<List<VideoQualityOption>>(emptyList()) }
     var selectedQualityKey by remember(channel.id, streamIndex, usePlatformHttp, useProxyFallback) { mutableStateOf("auto") }
 
-    val activeDelayMs = remember(activeStream.url) {
-        viewModel.estimateDelayMs(activeStream.url)
+    val activeDelayMs = remember(activeStream.url, liveMeasuredDelayMs, delayRev) {
+        liveMeasuredDelayMs ?: viewModel.getStreamDelayMs(activeStream.url)
     }
     val effectiveNowMs = nowMs - activeDelayMs
 
@@ -288,6 +295,7 @@ fun LiveTvPlayerScreen(
 
     val okHttpClient = remember {
         OkHttpClient.Builder()
+            .dns(GrinchDohDns)
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
@@ -297,7 +305,9 @@ fun LiveTvPlayerScreen(
     }
 
     val exoPlayer = remember {
-        ExoPlayer.Builder(context)
+        val renderersFactory = DefaultRenderersFactory(context)
+            .setEnableDecoderFallback(true)
+        ExoPlayer.Builder(context, renderersFactory)
             .build()
             .apply {
                 playWhenReady = true
@@ -314,32 +324,39 @@ fun LiveTvPlayerScreen(
     fun loadCurrentSource(url: String) {
         isBuffering = true
         streamError = null
-        // Match Desktop EXE / server.ts IPTV headers, with Android DefaultHttpDataSource fallback on retry
-        val dsFactory: androidx.media3.datasource.HttpDataSource.Factory = if (usePlatformHttp) {
-            DefaultHttpDataSource.Factory()
-                .setUserAgent("GrinchTV/1.0 (Media Player)")
-                .setAllowCrossProtocolRedirects(true)
-                .setConnectTimeoutMs(10_000)
-                .setReadTimeoutMs(16_000)
-                .setDefaultRequestProperties(mapOf("Accept" to "*/*"))
-        } else {
-            OkHttpDataSource.Factory(okHttpClient)
-                .setUserAgent("GrinchTV/1.0 (Media Player)")
-                .setDefaultRequestProperties(mapOf("Accept" to "*/*"))
+        try {
+            // Match Desktop EXE / server.ts IPTV headers, with Android DefaultHttpDataSource fallback on retry
+            val dsFactory: androidx.media3.datasource.HttpDataSource.Factory = if (usePlatformHttp) {
+                DefaultHttpDataSource.Factory()
+                    .setUserAgent("GrinchTV/1.0 (Media Player)")
+                    .setAllowCrossProtocolRedirects(true)
+                    .setConnectTimeoutMs(10_000)
+                    .setReadTimeoutMs(16_000)
+                    .setDefaultRequestProperties(mapOf("Accept" to "*/*"))
+            } else {
+                OkHttpDataSource.Factory(okHttpClient)
+                    .setUserAgent("GrinchTV/1.0 (Media Player)")
+                    .setDefaultRequestProperties(mapOf("Accept" to "*/*"))
+            }
+            val uri = Uri.parse(url)
+            val item = MediaItem.fromUri(uri)
+            val pathLower = (uri.path ?: url).lowercase(java.util.Locale.US)
+            val mediaSource = if (pathLower.contains(".m3u8")) {
+                HlsMediaSource.Factory(dsFactory)
+                    .setAllowChunklessPreparation(false)
+                    .createMediaSource(item)
+            } else {
+                // Auto-detect HLS, MPEG-TS, MP4, MKV & redirects
+                DefaultMediaSourceFactory(dsFactory).createMediaSource(item)
+            }
+            exoPlayer.setMediaSource(mediaSource)
+            exoPlayer.prepare()
+            exoPlayer.playWhenReady = true
+        } catch (t: Throwable) {
+            isBuffering = false
+            val errMsg = t.message?.take(60)?.ifBlank { t.javaClass.simpleName } ?: t.javaClass.simpleName
+            advanceToNextStream("Flux ${streamIndex + 1} ($errMsg)", StreamFailureKind.HTTP_HARD)
         }
-        val uri = Uri.parse(url)
-        val item = MediaItem.fromUri(uri)
-        val lower = url.lowercase()
-        val mediaSource = if (lower.contains(".mp4") || lower.contains(".mkv")) {
-            ProgressiveMediaSource.Factory(dsFactory).createMediaSource(item)
-        } else {
-            HlsMediaSource.Factory(dsFactory)
-                .setAllowChunklessPreparation(false)
-                .createMediaSource(item)
-        }
-        exoPlayer.setMediaSource(mediaSource)
-        exoPlayer.prepare()
-        exoPlayer.playWhenReady = true
     }
 
     // Watchdog timeout aligned with Desktop EXE (12s direct / 16s via proxy) so slow live/Vavoo streams aren't killed early
@@ -348,6 +365,38 @@ fun LiveTvPlayerScreen(
         if (streamError == null && (exoPlayer.playbackState != Player.STATE_READY || !exoPlayer.isPlaying)) {
             if (exoPlayer.playWhenReady) {
                 advanceToNextStream("Flux ${streamIndex + 1} trop lent", StreamFailureKind.TIMEOUT)
+            }
+        }
+    }
+
+    // Measure real per-stream live delay from ExoPlayer (PDT / live offset) every 2s
+    LaunchedEffect(activeStream.url, channel.id, streamIndex, usePlatformHttp, useProxyFallback) {
+        val tmpWindow = Timeline.Window()
+        while (true) {
+            delay(2_000L)
+            runCatching {
+                if (exoPlayer.playbackState == Player.STATE_READY && exoPlayer.isPlaying) {
+                    var measured: Long? = null
+                    val liveOffset = exoPlayer.currentLiveOffset
+                    if (liveOffset != C.TIME_UNSET && liveOffset in 0L..180_000L) {
+                        measured = liveOffset
+                    } else {
+                        val tl = exoPlayer.currentTimeline
+                        if (!tl.isEmpty && exoPlayer.currentMediaItemIndex in 0 until tl.windowCount) {
+                            tl.getWindow(exoPlayer.currentMediaItemIndex, tmpWindow)
+                            if (tmpWindow.isLive && tmpWindow.windowStartTimeMs != C.TIME_UNSET && tmpWindow.windowStartTimeMs > 1_000_000_000_000L) {
+                                val streamWallMs = tmpWindow.windowStartTimeMs + exoPlayer.currentPosition
+                                val diff = System.currentTimeMillis() - streamWallMs
+                                if (diff in 0L..180_000L) {
+                                    measured = diff
+                                }
+                            }
+                        }
+                    }
+                    if (measured != null) {
+                        liveMeasuredDelayMs = viewModel.recordAutoStreamDelayMs(activeStream.url, measured)
+                    }
+                }
             }
         }
     }
@@ -413,7 +462,9 @@ fun LiveTvPlayerScreen(
 
             override fun onPlayerError(error: PlaybackException) {
                 isBuffering = false
-                advanceToNextStream("Flux ${streamIndex + 1} (${error.errorCodeName})", StreamFailureKind.HTTP_HARD)
+                val causeMsg = error.cause?.message?.take(55)?.trim().takeIf { !it.isNullOrEmpty() }
+                val label = if (causeMsg != null) "${error.errorCodeName}: $causeMsg" else error.errorCodeName
+                advanceToNextStream("Flux ${streamIndex + 1} ($label)", StreamFailureKind.HTTP_HARD)
             }
         }
         exoPlayer.addListener(listener)
@@ -446,7 +497,7 @@ fun LiveTvPlayerScreen(
         // Native Media3 ExoPlayer surface (non-focusable so D-pad NEVER gets trapped on it!)
         AndroidView(
             factory = { ctx ->
-                PlayerView(ctx).apply {
+                (LayoutInflater.from(ctx).inflate(R.layout.grinch_player_view, null) as PlayerView).apply {
                     player = exoPlayer
                     useController = false
                     isFocusable = false

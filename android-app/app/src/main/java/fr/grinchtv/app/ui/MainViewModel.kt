@@ -294,14 +294,55 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun playMedia(target: PlaybackTarget) {
-        _playbackTarget.value = target
-        addToHistory(target)
+        val enriched = enrichTargetWithSavedProgress(target)
+        _playbackTarget.value = enriched
+        addToHistory(enriched)
     }
 
     /** Switches directly to another episode/movie while keeping the player open. */
     fun switchPlaybackTarget(target: PlaybackTarget) {
-        _playbackTarget.value = target
-        addToHistory(target)
+        val enriched = enrichTargetWithSavedProgress(target)
+        _playbackTarget.value = enriched
+        addToHistory(enriched)
+    }
+
+    private fun enrichTargetWithSavedProgress(target: PlaybackTarget): PlaybackTarget {
+        if (target.progressSeconds == 0) return target
+        val savedSec = if (target.type == "tv") {
+            getEpisodeProgressSeconds(target.id, target.season, target.episode)
+        } else {
+            getMovieProgressSeconds(target.id)
+        }
+        val savedDurSec = if (target.type == "tv") {
+            getEpisodeDurationSeconds(target.id, target.season, target.episode)
+        } else {
+            getMovieDurationSeconds(target.id)
+        }
+        val histEntry = _history.value.firstOrNull {
+            it.type == target.type && it.id == target.id &&
+                (target.type != "tv" || ((it.season ?: 1) == target.season && (it.episode ?: 1) == target.episode))
+        }
+        val bestSec = when {
+            (target.progressSeconds ?: 0) > 0 -> target.progressSeconds!!
+            savedSec > 0 -> savedSec
+            (histEntry?.progressSeconds ?: 0) > 0 -> histEntry!!.progressSeconds!!
+            (target.progressMinutes ?: 0) > 0 -> target.progressMinutes!! * 60
+            (histEntry?.progressMinutes ?: 0) > 0 -> histEntry!!.progressMinutes!! * 60
+            else -> 0
+        }
+        val bestDurSec = when {
+            (target.durationSeconds ?: 0) > 0 -> target.durationSeconds!!
+            savedDurSec > 0 -> savedDurSec
+            (histEntry?.durationSeconds ?: 0) > 0 -> histEntry!!.durationSeconds!!
+            (target.durationMinutes ?: 0) > 0 -> target.durationMinutes!! * 60
+            else -> 0
+        }
+        return target.copy(
+            progressSeconds = bestSec.takeIf { it > 0 },
+            durationSeconds = bestDurSec.takeIf { it > 0 },
+            progressMinutes = (bestSec / 60).takeIf { it > 0 } ?: target.progressMinutes,
+            durationMinutes = (bestDurSec / 60).takeIf { it > 0 } ?: target.durationMinutes
+        )
     }
 
     /** Single source of truth for exact cross-stream/cross-provider resume position in milliseconds. */

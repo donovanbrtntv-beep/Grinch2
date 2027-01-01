@@ -75,8 +75,10 @@ object GrinchDohDns : Dns {
         val now = System.currentTimeMillis()
         cache[key]?.let { if (it.expiresAt > now && it.addrs.isNotEmpty()) return it.addrs }
 
-        // Try system DNS first if fast and valid; only fall back to DoH on failure or blocked hosts
-        val systemResult = runCatching { Dns.SYSTEM.lookup(hostname) }.getOrNull()
+        // Try system DNS first if fast and valid; sort IPv4 before IPv6 for TVs with broken IPv6
+        val systemResult = runCatching { Dns.SYSTEM.lookup(hostname) }
+            .getOrNull()
+            ?.sortedBy { if (it is java.net.Inet4Address) 0 else 1 }
         if (!systemResult.isNullOrEmpty() && !looksBlockedIp(systemResult)) {
             cache[key] = CacheEntry(systemResult, now + 5 * 60_000L)
             return systemResult
