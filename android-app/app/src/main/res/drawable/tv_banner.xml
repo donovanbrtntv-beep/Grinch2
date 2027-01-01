@@ -12,9 +12,12 @@
                 android:endColor="#050705" />
         </shape>
     </item>
-    <item
-        android:width="112dp"
-        android:height="112dp"
-        android:gravity="center"
-        android:drawable="@drawable/grinch_logo" />
+    <item>
+        <inset
+            android:drawable="@drawable/grinch_logo"
+            android:insetLeft="104dp"
+            android:insetTop="34dp"
+            android:insetRight="104dp"
+            android:insetBottom="34dp" />
+    </item>
 </layer-list>

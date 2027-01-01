@@ -27,15 +27,22 @@ fun resolveBuildProp(name: String, fallback: String = ""): String {
 fun escapeBuildConfig(raw: String): String =
     raw.replace("\\", "\\\\").replace("\"", "\\\"")
 
-val appVersionName = resolveBuildProp("GRINCHTV_VERSION", "1.0.0").removePrefix("v")
+val appVersionName = resolveBuildProp("GRINCHTV_VERSION", "1.0.0")
+    .trim()
+    .removePrefix("v")
+    .removePrefix("V")
 val computedVersionCode = resolveBuildProp("GRINCHTV_VERSION_CODE", "").toIntOrNull()
     ?: run {
-        val parts = appVersionName.split(".").mapNotNull { it.filter(Char::isDigit).toIntOrNull() }
+        // Normalize commas/underscores so tags like v1.0,9 never inflate minor, and offset by +2_000_000
+        // so all future releases cleanly upgrade over legacy v1.0,6 (versionCode 1060000) without conflict.
+        val normalized = appVersionName.replace(',', '.').replace('_', '.')
+        val parts = normalized.split(".", "-")
+            .mapNotNull { seg -> seg.takeWhile(Char::isDigit).toIntOrNull() }
         val major = parts.getOrElse(0) { 1 }.coerceIn(0, 99)
         val minor = parts.getOrElse(1) { 0 }.coerceIn(0, 99)
         val patch = parts.getOrElse(2) { 0 }.coerceIn(0, 99)
         val build = parts.getOrElse(3) { 0 }.coerceIn(0, 99)
-        (major * 1_000_000 + minor * 10_000 + patch * 100 + build).coerceAtLeast(1)
+        (2_000_000 + major * 1_000_000 + minor * 10_000 + patch * 100 + build).coerceAtLeast(2_000_001)
     }
 
 android {
@@ -44,7 +51,7 @@ android {
 
     defaultConfig {
         applicationId = "fr.grinchtv.app"
-        minSdk = 23
+        minSdk = 21
         targetSdk = 34
         versionCode = computedVersionCode
         versionName = appVersionName
@@ -80,6 +87,10 @@ android {
                 storePassword = keystorePassword
                 this.keyAlias = keyAliasEnv
                 this.keyPassword = keyPasswordEnv
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+                enableV4Signing = false
             }
         }
         val persistentKeystore = rootProject.file("debug.keystore")
@@ -90,6 +101,10 @@ android {
                 storePassword = "android"
                 this.keyAlias = "androiddebugkey"
                 this.keyPassword = "android"
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+                enableV4Signing = false
             }
         }
     }

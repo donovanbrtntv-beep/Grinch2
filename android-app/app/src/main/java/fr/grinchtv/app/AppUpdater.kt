@@ -13,6 +13,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.zip.ZipFile
 import kotlin.concurrent.thread
 
 @Serializable
@@ -115,7 +116,7 @@ class AppUpdater(
     }
 
     private fun normalizeTag(raw: String): String {
-        val t = raw.trim().lowercase()
+        val t = raw.trim().lowercase().replace(',', '.').replace('_', '.')
         return if (t.startsWith("v") && t.length > 1 && t[1].isDigit()) t.substring(1) else t
     }
 
@@ -123,6 +124,27 @@ class AppUpdater(
         val na = normalizeTag(a)
         val nb = normalizeTag(b)
         return na.isNotEmpty() && na == nb
+    }
+
+    private fun parseTagNumbers(raw: String): List<Int>? {
+        val parts = normalizeTag(raw)
+            .split(".", "-")
+            .filter { it.isNotEmpty() }
+        if (parts.isEmpty()) return null
+        val nums = parts.map { seg -> seg.takeWhile(Char::isDigit).toIntOrNull() ?: return null }
+        return nums
+    }
+
+    private fun isOlderTag(candidate: String, current: String): Boolean {
+        val candNums = parseTagNumbers(candidate) ?: return false
+        val curNums = parseTagNumbers(current) ?: return false
+        val maxLen = maxOf(candNums.size, curNums.size)
+        for (i in 0 until maxLen) {
+            val a = candNums.getOrElse(i) { 0 }
+            val b = curNums.getOrElse(i) { 0 }
+            if (a != b) return a < b
+        }
+        return false
     }
 
     private fun loadPendingReleaseNotes(): ReleaseNotes? {
@@ -262,7 +284,7 @@ class AppUpdater(
             publishedAt = release.published_at?.trim()?.takeIf { it.isNotEmpty() }
         )
 
-        if (latestTag.isEmpty() || sameTag(compiledTag, latestTag)) {
+        if (latestTag.isEmpty() || sameTag(compiledTag, latestTag) || isOlderTag(latestTag, compiledTag)) {
             updateStatus {
                 it.copy(
                     latestTag = latestTag,
@@ -373,10 +395,21 @@ class AppUpdater(
                     magic[2] == 0x03.toByte() &&
                     magic[3] == 0x04.toByte()
 
-                if (downloaded < minApkBytes || !validZipMagic) {
+                val truncated = expectedLen > 0L && downloaded != expectedLen
+                val validApkZip = if (!truncated && downloaded >= minApkBytes && validZipMagic) {
+                    runCatching {
+                        ZipFile(tmpFile).use { z ->
+                            z.getEntry("AndroidManifest.xml") != null && z.getEntry("classes.dex") != null
+                        }
+                    }.getOrDefault(false)
+                } else {
+                    false
+                }
+
+                if (!validApkZip) {
                     tmpFile.delete()
                     updateStatus {
-                        it.copy(state = "error", error = "Le fichier téléchargé n'est pas un APK Android valide.")
+                        it.copy(state = "error", error = "Le fichier téléchargé est incomplet ou n'est pas un APK Android valide.")
                     }
                     return
                 }

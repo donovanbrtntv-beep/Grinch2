@@ -104,7 +104,9 @@ jobs:
           gradle :app:assembleRelease --no-daemon -PGRINCHTV_VERSION="${GRINCHTV_VERSION}"
           mkdir -p ../release
           cp -f app/build/outputs/apk/release/app-release.apk ../release/GrinchTV-App.apk
-          "${ANDROID_HOME}/build-tools/34.0.0/apksigner" verify --print-certs ../release/GrinchTV-App.apk || true
+          "${ANDROID_HOME}/build-tools/34.0.0/zipalign" -c -p 4 ../release/GrinchTV-App.apk
+          "${ANDROID_HOME}/build-tools/34.0.0/apksigner" verify --verbose --print-certs ../release/GrinchTV-App.apk
+          "${ANDROID_HOME}/build-tools/34.0.0/aapt2" dump badging ../release/GrinchTV-App.apk | head -n 10 || true
 
       - uses: actions/upload-artifact@v4
         with:
