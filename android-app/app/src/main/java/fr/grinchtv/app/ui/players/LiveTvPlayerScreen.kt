@@ -598,8 +598,9 @@ fun LiveTvPlayerScreen(
                 Row(
                     modifier = Modifier
                         .tvFocusable(shape = RoundedCornerShape(8.dp), onClick = {
+                            viewModel.clearChannelHealth(channel.allStreams.map { it.url })
                             streamIndex = 0
-                            usePlatformHttp = false
+                            usePlatformHttp = true
                             useProxyFallback = false
                             failoverMessage = null
                             streamError = null
@@ -676,7 +677,9 @@ fun LiveTvPlayerScreen(
                         HudButton(
                             icon = Icons.Rounded.Refresh,
                             onClick = {
+                                viewModel.clearChannelHealth(channel.allStreams.map { it.url })
                                 useProxyFallback = !useProxyFallback
+                                retryToken++
                                 bumpOverlay()
                             }
                         )

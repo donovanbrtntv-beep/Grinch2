@@ -597,6 +597,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (store.recordStreamFailure(url, kind)) _healthRevision.value++
     }
 
+    fun clearChannelHealth(urls: List<String>) {
+        store.clearChannelHealth(urls)
+        _healthRevision.value++
+    }
+
     fun recordAutoStreamDelayMs(url: String?, measuredMs: Long): Long {
         val prev = store.getStreamDelayMs(url)
         val smoothed = store.recordAutoStreamDelayMs(url, measuredMs)

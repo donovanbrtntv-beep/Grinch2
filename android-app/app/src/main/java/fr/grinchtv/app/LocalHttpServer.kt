@@ -442,8 +442,10 @@ class LocalHttpServer(
         for (hop in 0..5) {
             val builder = Request.Builder()
                 .url(current)
-                .header("User-Agent", "GrinchTV/1.0 (Media Player)")
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
                 .header("Accept", "*/*")
+                .header("Referer", "${current.scheme}://${current.host}/")
+                .header("Origin", "${current.scheme}://${current.host}")
             for ((k, v) in headers) {
                 builder.header(k, v)
             }
