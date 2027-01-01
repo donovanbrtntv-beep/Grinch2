@@ -273,7 +273,8 @@ fun NativeInputField(
     isPassword: Boolean = false,
     imeAction: ImeAction = ImeAction.Done,
     onImeAction: (() -> Unit)? = null,
-    isTv: Boolean = false
+    isTv: Boolean = false,
+    containerFocusRequester: FocusRequester? = null
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusRequester = remember { FocusRequester() }
@@ -293,6 +294,7 @@ fun NativeInputField(
                 shape = RoundedCornerShape(10.dp),
                 focusedScale = 1.01f,
                 unfocusedBorderColor = GrinchColors.BorderLight,
+                focusRequester = containerFocusRequester,
                 onClick = {
                     editingEnabled = true
                     runCatching { focusRequester.requestFocus() }
@@ -358,10 +360,11 @@ fun NativeInputField(
 @Composable
 fun SearchModal(
     viewModel: MainViewModel,
+    forceTvInput: Boolean = false,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val isTv = remember { isTvDevice(context) }
+    val isTv = remember(forceTvInput) { isTvDevice(context) || forceTvInput }
     val channels by viewModel.channels.collectAsState()
     var query by remember { mutableStateOf("") }
     var mediaResults by remember { mutableStateOf<List<TmdbMedia>>(emptyList()) }
@@ -622,7 +625,15 @@ fun MediaDetailModal(
     var episodes by remember(type, id, selectedSeason) { mutableStateOf<List<TmdbEpisode>>(emptyList()) }
     var episodesLoading by remember(type, id, selectedSeason) { mutableStateOf(false) }
     val detailScrollState = rememberScrollState()
+    val backBtnFocus = remember { FocusRequester() }
     val playBtnFocus = remember { FocusRequester() }
+    val markSeasonFocus = remember { FocusRequester() }
+    val seasonFirstFocus = remember { FocusRequester() }
+    val castFirstFocus = remember { FocusRequester() }
+    val collectionFirstFocus = remember { FocusRequester() }
+    val recsFirstFocus = remember { FocusRequester() }
+    val epPrevFocus = remember { FocusRequester() }
+    val epNextFocus = remember { FocusRequester() }
 
     val inWatchlist = watchlist.any { it.type == type && it.id == id }
 
@@ -673,7 +684,7 @@ fun MediaDetailModal(
     LaunchedEffect(details?.id) {
         if (details != null) {
             kotlinx.coroutines.delay(150L)
-            runCatching { playBtnFocus.requestFocus() }
+            playBtnFocus.safeRequestFocus()
         }
     }
 
@@ -722,6 +733,66 @@ fun MediaDetailModal(
                     val epDur = durationMap[id].orEmpty()
                     val epProgSec = progressSecMap[id].orEmpty()
                     val epDurSec = durationSecMap[id].orEmpty()
+
+                    val cast = d.credits?.cast.orEmpty().take(18)
+                    val hasSeasons = type == "tv" && validSeasons.isNotEmpty()
+                    val epPageSize = 40
+                    val totalEpPages = ((episodes.size - 1) / epPageSize + 1).coerceAtLeast(1)
+                    val safeEpPage = episodePage.coerceIn(0, totalEpPages - 1)
+                    val visibleEpisodes = if (hasSeasons && !episodesLoading) {
+                        if (episodes.size > epPageSize) episodes.drop(safeEpPage * epPageSize).take(epPageSize) else episodes
+                    } else emptyList()
+                    val epPlayRequesters = remember(selectedSeason, safeEpPage, visibleEpisodes.size) {
+                        List(visibleEpisodes.size) { FocusRequester() }
+                    }
+                    val epCheckRequesters = remember(selectedSeason, safeEpPage, visibleEpisodes.size) {
+                        List(visibleEpisodes.size) { FocusRequester() }
+                    }
+
+                    val downFromActions: () -> Boolean = {
+                        when {
+                            hasSeasons -> seasonFirstFocus.safeRequestFocus()
+                            cast.isNotEmpty() -> castFirstFocus.safeRequestFocus()
+                            collectionParts.size > 1 -> collectionFirstFocus.safeRequestFocus()
+                            recs.isNotEmpty() -> recsFirstFocus.safeRequestFocus()
+                            else -> false
+                        }
+                    }
+                    val downFromSeasons: () -> Boolean = {
+                        when {
+                            visibleEpisodes.isNotEmpty() -> epPlayRequesters[0].safeRequestFocus()
+                            cast.isNotEmpty() -> castFirstFocus.safeRequestFocus()
+                            collectionParts.size > 1 -> collectionFirstFocus.safeRequestFocus()
+                            recs.isNotEmpty() -> recsFirstFocus.safeRequestFocus()
+                            else -> false
+                        }
+                    }
+                    val downFromEpisodes: () -> Boolean = {
+                        when {
+                            totalEpPages > 1 && safeEpPage < totalEpPages - 1 -> epNextFocus.safeRequestFocus()
+                            totalEpPages > 1 && safeEpPage > 0 -> epPrevFocus.safeRequestFocus()
+                            cast.isNotEmpty() -> castFirstFocus.safeRequestFocus()
+                            collectionParts.size > 1 -> collectionFirstFocus.safeRequestFocus()
+                            recs.isNotEmpty() -> recsFirstFocus.safeRequestFocus()
+                            else -> false
+                        }
+                    }
+                    val downFromCast: () -> Boolean = {
+                        when {
+                            collectionParts.size > 1 -> collectionFirstFocus.safeRequestFocus()
+                            recs.isNotEmpty() -> recsFirstFocus.safeRequestFocus()
+                            else -> false
+                        }
+                    }
+                    val upFromCast: () -> Boolean = {
+                        when {
+                            totalEpPages > 1 && safeEpPage < totalEpPages - 1 -> epNextFocus.safeRequestFocus()
+                            totalEpPages > 1 && safeEpPage > 0 -> epPrevFocus.safeRequestFocus()
+                            visibleEpisodes.isNotEmpty() -> epPlayRequesters[visibleEpisodes.lastIndex].safeRequestFocus()
+                            hasSeasons -> seasonFirstFocus.safeRequestFocus()
+                            else -> playBtnFocus.safeRequestFocus()
+                        }
+                    }
 
                     Column(
                         modifier = Modifier
@@ -999,16 +1070,21 @@ fun MediaDetailModal(
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 FlowRow(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .tvSectionBoundary(
+                                            onUp = { backBtnFocus.safeRequestFocus() },
+                                            onDown = downFromActions
+                                        ),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     // Play button (universal high-contrast focus halo + auto-focused when details open)
                                     Row(
                                         modifier = Modifier
-                                            .focusRequester(playBtnFocus)
                                             .tvFocusable(
                                                 shape = RoundedCornerShape(9.dp),
+                                                focusRequester = playBtnFocus,
                                                 onClick = {
                                                     viewModel.playMedia(
                                                         PlaybackTarget(
@@ -1166,9 +1242,14 @@ fun MediaDetailModal(
                                         val allWatched = episodes.all { epWatchedList.contains("${selectedSeason}x${it.episode_number}") }
                                         Row(
                                             modifier = Modifier
+                                                .tvSectionBoundary(
+                                                    onUp = { playBtnFocus.safeRequestFocus() },
+                                                    onDown = { seasonFirstFocus.safeRequestFocus() }
+                                                )
                                                 .tvFocusable(
                                                     shape = RoundedCornerShape(7.dp),
                                                     unfocusedBorderColor = GrinchColors.BorderLight,
+                                                    focusRequester = markSeasonFocus,
                                                     onClick = {
                                                         viewModel.markSeasonWatched(
                                                             id,
@@ -1199,17 +1280,22 @@ fun MediaDetailModal(
                                     }
                                 }
 
-                                FlowRow(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 20.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    validSeasons.forEach { s ->
+                                Box(modifier = Modifier.padding(horizontal = 20.dp)) {
+                                    TvFlowChipGroup(
+                                        items = validSeasons,
+                                        firstChipFocusRequester = seasonFirstFocus,
+                                        horizontalSpacing = 8.dp,
+                                        verticalSpacing = 8.dp,
+                                        onUp = {
+                                            if (episodes.isNotEmpty()) markSeasonFocus.safeRequestFocus()
+                                            else playBtnFocus.safeRequestFocus()
+                                        },
+                                        onDown = downFromSeasons
+                                    ) { _, s, fr ->
                                         FilterChipItem(
                                             label = "Saison ${s.season_number}",
                                             selected = s.season_number == selectedSeason,
+                                            focusRequester = fr,
                                             onClick = { selectedSeason = s.season_number }
                                         )
                                     }
@@ -1226,15 +1312,7 @@ fun MediaDetailModal(
                                     CircularProgressIndicator(color = GrinchColors.AccentBright, modifier = Modifier.size(24.dp))
                                 }
                             } else {
-                                val epPageSize = 40
-                                val totalEpPages = ((episodes.size - 1) / epPageSize + 1).coerceAtLeast(1)
-                                val safeEpPage = episodePage.coerceIn(0, totalEpPages - 1)
-                                val visibleEpisodes = if (episodes.size > epPageSize) {
-                                    episodes.drop(safeEpPage * epPageSize).take(epPageSize)
-                                } else {
-                                    episodes
-                                }
-                                visibleEpisodes.forEach { ep ->
+                                visibleEpisodes.forEachIndexed { epIdx, ep ->
                                     val epKey = "${selectedSeason}x${ep.episode_number}"
                                     val watched = epWatchedList.contains(epKey)
                                     val secProg = epProgSec[epKey] ?: ((epProg[epKey] ?: 0) * 60)
@@ -1265,9 +1343,21 @@ fun MediaDetailModal(
                                         Row(
                                             modifier = Modifier
                                                 .weight(1f)
+                                                .tvSectionBoundary(
+                                                    onUp = {
+                                                        if (epIdx > 0) epPlayRequesters[epIdx - 1].safeRequestFocus()
+                                                        else seasonFirstFocus.safeRequestFocus()
+                                                    },
+                                                    onDown = {
+                                                        if (epIdx < visibleEpisodes.lastIndex) epPlayRequesters[epIdx + 1].safeRequestFocus()
+                                                        else downFromEpisodes()
+                                                    },
+                                                    onRight = { epCheckRequesters[epIdx].safeRequestFocus() }
+                                                )
                                                 .tvFocusable(
                                                     shape = RoundedCornerShape(8.dp),
                                                     focusedScale = 1.01f,
+                                                    focusRequester = epPlayRequesters[epIdx],
                                                     onClick = {
                                                         viewModel.playMedia(
                                                             PlaybackTarget(
@@ -1368,9 +1458,21 @@ fun MediaDetailModal(
                                         Box(
                                             modifier = Modifier
                                                 .padding(end = 4.dp)
+                                                .tvSectionBoundary(
+                                                    onUp = {
+                                                        if (epIdx > 0) epCheckRequesters[epIdx - 1].safeRequestFocus()
+                                                        else seasonFirstFocus.safeRequestFocus()
+                                                    },
+                                                    onDown = {
+                                                        if (epIdx < visibleEpisodes.lastIndex) epCheckRequesters[epIdx + 1].safeRequestFocus()
+                                                        else downFromEpisodes()
+                                                    },
+                                                    onLeft = { epPlayRequesters[epIdx].safeRequestFocus() }
+                                                )
                                                 .tvFocusable(
                                                     shape = CircleShape,
                                                     unfocusedBorderColor = if (watched) GrinchColors.AccentBright else GrinchColors.BorderLight,
+                                                    focusRequester = epCheckRequesters[epIdx],
                                                     onClick = { viewModel.toggleEpisodeWatched(id, selectedSeason, ep.episode_number) }
                                                 )
                                                 .background(
@@ -1392,6 +1494,17 @@ fun MediaDetailModal(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .tvSectionBoundary(
+                                                onUp = { epPlayRequesters.lastOrNull().safeRequestFocus() },
+                                                onDown = {
+                                                    when {
+                                                        cast.isNotEmpty() -> castFirstFocus.safeRequestFocus()
+                                                        collectionParts.size > 1 -> collectionFirstFocus.safeRequestFocus()
+                                                        recs.isNotEmpty() -> recsFirstFocus.safeRequestFocus()
+                                                        else -> false
+                                                    }
+                                                }
+                                            )
                                             .padding(horizontal = 20.dp, vertical = 10.dp),
                                         horizontalArrangement = Arrangement.Center,
                                         verticalAlignment = Alignment.CenterVertically
@@ -1402,6 +1515,7 @@ fun MediaDetailModal(
                                                     .tvFocusable(
                                                         shape = RoundedCornerShape(8.dp),
                                                         unfocusedBorderColor = GrinchColors.BorderLight,
+                                                        focusRequester = epPrevFocus,
                                                         onClick = { episodePage = safeEpPage - 1 }
                                                     )
                                                     .background(GrinchColors.SurfaceElevated, RoundedCornerShape(8.dp))
@@ -1427,6 +1541,7 @@ fun MediaDetailModal(
                                                     .tvFocusable(
                                                         shape = RoundedCornerShape(8.dp),
                                                         unfocusedBorderColor = GrinchColors.BorderLight,
+                                                        focusRequester = epNextFocus,
                                                         onClick = { episodePage = safeEpPage + 1 }
                                                     )
                                                     .background(GrinchColors.SurfaceElevated, RoundedCornerShape(8.dp))
@@ -1444,7 +1559,6 @@ fun MediaDetailModal(
                         }
 
                         // Cast (clickable -> Person filmography)
-                        val cast = d.credits?.cast.orEmpty().take(18)
                         if (cast.isNotEmpty()) {
                             Column(modifier = Modifier.padding(top = 18.dp)) {
                                 Text(
@@ -1455,17 +1569,22 @@ fun MediaDetailModal(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .tvSectionBoundary(
+                                            onUp = upFromCast,
+                                            onDown = downFromCast
+                                        )
                                         .horizontalScroll(rememberScrollState())
                                         .padding(horizontal = 20.dp, vertical = 10.dp),
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    cast.forEach { member ->
+                                    cast.forEachIndexed { castIdx, member ->
                                         Column(
                                             modifier = Modifier
                                                 .width(96.dp)
                                                 .tvFocusable(
                                                     shape = RoundedCornerShape(10.dp),
                                                     unfocusedBorderColor = GrinchColors.Border,
+                                                    focusRequester = if (castIdx == 0) castFirstFocus else null,
                                                     onClick = { viewModel.openPerson(member.id) }
                                                 )
                                                 .background(GrinchColors.Surface, RoundedCornerShape(10.dp))
@@ -1521,6 +1640,13 @@ fun MediaDetailModal(
                                 title = collectionName ?: "Dans la même saga",
                                 items = collectionParts,
                                 cardWidth = 128.dp,
+                                firstCardFocusRequester = collectionFirstFocus,
+                                onUp = {
+                                    if (cast.isNotEmpty()) castFirstFocus.safeRequestFocus() else upFromCast()
+                                },
+                                onDown = {
+                                    if (recs.isNotEmpty()) recsFirstFocus.safeRequestFocus() else false
+                                },
                                 onSelect = { viewModel.openDetail("movie", it.id) }
                             )
                         }
@@ -1532,6 +1658,14 @@ fun MediaDetailModal(
                                 title = "Titres similaires",
                                 items = recs,
                                 cardWidth = 128.dp,
+                                firstCardFocusRequester = recsFirstFocus,
+                                onUp = {
+                                    when {
+                                        collectionParts.size > 1 -> collectionFirstFocus.safeRequestFocus()
+                                        cast.isNotEmpty() -> castFirstFocus.safeRequestFocus()
+                                        else -> upFromCast()
+                                    }
+                                },
                                 onSelect = { viewModel.openDetail(it.resolvedType(type), it.id) }
                             )
                         }
@@ -1542,9 +1676,11 @@ fun MediaDetailModal(
                         modifier = Modifier
                             .align(Alignment.TopStart)
                             .padding(16.dp)
+                            .tvSectionBoundary(onDown = { playBtnFocus.safeRequestFocus() })
                             .tvFocusable(
                                 shape = RoundedCornerShape(8.dp),
                                 unfocusedBorderColor = GrinchColors.BorderLight,
+                                focusRequester = backBtnFocus,
                                 onClick = onDismiss
                             )
                             .background(GrinchColors.Black.copy(alpha = 0.78f), RoundedCornerShape(8.dp))

@@ -26,8 +26,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -35,9 +37,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.text.font.FontWeight
@@ -61,6 +65,7 @@ import fr.grinchtv.app.ui.components.SessionModal
 import fr.grinchtv.app.ui.components.SettingsModal
 import fr.grinchtv.app.ui.components.TopNavBar
 import fr.grinchtv.app.ui.components.UpdateBanner
+import fr.grinchtv.app.ui.components.safeRequestFocus
 import fr.grinchtv.app.ui.players.CinemaPlayerScreen
 import fr.grinchtv.app.ui.players.LiveTvPlayerScreen
 import fr.grinchtv.app.ui.screens.CatalogScreen
@@ -84,6 +89,7 @@ class MainActivity : ComponentActivity() {
     private var cinemaSeekSignal by mutableIntStateOf(0)
     private var cinemaSeekDeltaMs by mutableLongStateOf(0L)
     private var tvKeyModeSignal by mutableIntStateOf(0)
+    private var activeInputModeManager: InputModeManager? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -123,7 +129,8 @@ class MainActivity : ComponentActivity() {
                     cinemaPlayPauseSignal = cinemaPlayPauseSignal,
                     cinemaSeekSignal = cinemaSeekSignal,
                     cinemaSeekDeltaMs = cinemaSeekDeltaMs,
-                    tvKeyModeSignal = tvKeyModeSignal
+                    tvKeyModeSignal = tvKeyModeSignal,
+                    onBindInputModeManager = { activeInputModeManager = it }
                 )
             }
         }
@@ -131,10 +138,16 @@ class MainActivity : ComponentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) applyImmersiveFullscreen()
+        if (hasFocus) {
+            applyImmersiveFullscreen()
+            if (isTvDevice(this) || tvKeyModeSignal > 0) {
+                runCatching { activeInputModeManager?.requestInputMode(InputMode.Keyboard) }
+            }
+        }
     }
 
     override fun onDestroy() {
+        activeInputModeManager = null
         runCatching { localServer.stop() }
         super.onDestroy()
     }
@@ -148,7 +161,12 @@ class MainActivity : ComponentActivity() {
                 KeyEvent.KEYCODE_DPAD_RIGHT,
                 KeyEvent.KEYCODE_DPAD_CENTER,
                 KeyEvent.KEYCODE_ENTER,
-                KeyEvent.KEYCODE_NUMPAD_ENTER -> tvKeyModeSignal++
+                KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                    // Switch Compose to Keyboard mode SYNCHRONOUSLY before dispatch so the very
+                    // first D-pad press moves focus immediately (no "Down + OK" needed!).
+                    runCatching { activeInputModeManager?.requestInputMode(InputMode.Keyboard) }
+                    if (tvKeyModeSignal == 0) tvKeyModeSignal = 1
+                }
             }
             val tvOpen = viewModel.tvPlayerOpen.value
             val cinemaOpen = viewModel.playbackTarget.value != null
@@ -290,11 +308,16 @@ private fun GrinchTvNativeApp(
     cinemaPlayPauseSignal: Int,
     cinemaSeekSignal: Int,
     cinemaSeekDeltaMs: Long,
-    tvKeyModeSignal: Int
+    tvKeyModeSignal: Int,
+    onBindInputModeManager: (InputModeManager) -> Unit
 ) {
     val context = LocalContext.current
     val inputModeManager = LocalInputModeManager.current
     val isTv = remember { isTvDevice(context) }
+
+    SideEffect {
+        onBindInputModeManager(inputModeManager)
+    }
 
     LaunchedEffect(isTv, tvKeyModeSignal) {
         if (isTv || tvKeyModeSignal > 0) {
@@ -303,6 +326,16 @@ private fun GrinchTvNativeApp(
     }
     val activeTab by viewModel.activeTab.collectAsState()
     val introVisible by viewModel.introVisible.collectAsState()
+    val topNavActiveFocus = remember { FocusRequester() }
+    val contentEntryFocus = remember(activeTab) { FocusRequester() }
+
+    LaunchedEffect(introVisible, isTv) {
+        if (!introVisible && (isTv || tvKeyModeSignal > 0)) {
+            runCatching { inputModeManager.requestInputMode(InputMode.Keyboard) }
+            delay(80L)
+            topNavActiveFocus.safeRequestFocus()
+        }
+    }
     val searchOpen by viewModel.searchOpen.collectAsState()
     val detailTarget by viewModel.detailTarget.collectAsState()
     val personTargetId by viewModel.personTargetId.collectAsState()
@@ -353,6 +386,8 @@ private fun GrinchTvNativeApp(
                 session = session,
                 isWide = isWide,
                 showActionLabels = showActionLabels,
+                activeTabFocusRequester = topNavActiveFocus,
+                onMoveDown = { contentEntryFocus.safeRequestFocus() },
                 onSelectTab = { viewModel.selectTab(it) },
                 onOpenSearch = { viewModel.openSearch() },
                 onOpenSession = { viewModel.openSessionModal() },
@@ -365,26 +400,44 @@ private fun GrinchTvNativeApp(
                 when (activeTab) {
                     AppTab.HOME -> HomeScreen(
                         viewModel = viewModel,
-                        isWide = isWide
-                    )
-                    AppTab.MOVIES, AppTab.SERIES, AppTab.ANIMES -> CatalogScreen(
-                        tab = activeTab,
-                        viewModel = viewModel,
-                        isWide = isWide
-                    )
-                    AppTab.TV -> LiveTvScreen(
-                        viewModel = viewModel,
                         isWide = isWide,
-                        tonightMode = false
+                        entryFocusRequester = contentEntryFocus,
+                        topNavFocusRequester = topNavActiveFocus
                     )
-                    AppTab.TONIGHT -> LiveTvScreen(
-                        viewModel = viewModel,
-                        isWide = isWide,
-                        tonightMode = true
-                    )
+                    AppTab.MOVIES, AppTab.SERIES, AppTab.ANIMES -> key(activeTab) {
+                        CatalogScreen(
+                            tab = activeTab,
+                            viewModel = viewModel,
+                            isWide = isWide,
+                            entryFocusRequester = contentEntryFocus,
+                            topNavFocusRequester = topNavActiveFocus
+                        )
+                    }
+                    AppTab.TV -> key(activeTab) {
+                        LiveTvScreen(
+                            viewModel = viewModel,
+                            isWide = isWide,
+                            tonightMode = false,
+                            forceTvInput = tvKeyModeSignal > 0,
+                            entryFocusRequester = contentEntryFocus,
+                            topNavFocusRequester = topNavActiveFocus
+                        )
+                    }
+                    AppTab.TONIGHT -> key(activeTab) {
+                        LiveTvScreen(
+                            viewModel = viewModel,
+                            isWide = isWide,
+                            tonightMode = true,
+                            forceTvInput = tvKeyModeSignal > 0,
+                            entryFocusRequester = contentEntryFocus,
+                            topNavFocusRequester = topNavActiveFocus
+                        )
+                    }
                     AppTab.WATCHLIST -> WatchlistScreen(
                         viewModel = viewModel,
-                        isWide = isWide
+                        isWide = isWide,
+                        entryFocusRequester = contentEntryFocus,
+                        topNavFocusRequester = topNavActiveFocus
                     )
                 }
             }
@@ -400,7 +453,11 @@ private fun GrinchTvNativeApp(
         // Modals (hidden while a fullscreen player is open so Android Dialog windows NEVER cover the player!)
         if (!playerActive) {
             if (searchOpen) {
-                SearchModal(viewModel = viewModel, onDismiss = { viewModel.closeSearch() })
+                SearchModal(
+                    viewModel = viewModel,
+                    forceTvInput = tvKeyModeSignal > 0,
+                    onDismiss = { viewModel.closeSearch() }
+                )
             }
 
             detailTarget?.let { target ->

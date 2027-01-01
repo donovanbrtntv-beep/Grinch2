@@ -44,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -121,6 +122,8 @@ fun TopNavBar(
     session: SessionState?,
     isWide: Boolean,
     showActionLabels: Boolean = isWide,
+    activeTabFocusRequester: FocusRequester? = null,
+    onMoveDown: (() -> Boolean)? = null,
     onSelectTab: (AppTab) -> Unit,
     onOpenSearch: () -> Unit,
     onOpenSession: () -> Unit,
@@ -131,6 +134,7 @@ fun TopNavBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .tvSectionBoundary(onDown = onMoveDown)
             .background(GrinchColors.Background.copy(alpha = 0.94f))
             .padding(horizontal = if (isWide) 18.dp else 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -157,6 +161,7 @@ fun TopNavBar(
                                 shape = RoundedCornerShape(8.dp),
                                 focusedScale = 1.03f,
                                 unfocusedBorderColor = if (selected) GrinchColors.Accent.copy(alpha = 0.45f) else Color.Transparent,
+                                focusRequester = if (selected) activeTabFocusRequester else null,
                                 onClick = { onSelectTab(tab) }
                             )
                             .background(
@@ -343,6 +348,7 @@ fun MediaPosterCard(
     modifier: Modifier = Modifier,
     width: Dp? = 136.dp,
     badgeText: String? = null,
+    focusRequester: FocusRequester? = null,
     onClick: () -> Unit
 ) {
     val sizeMod = if (width != null) modifier.width(width) else modifier.fillMaxWidth()
@@ -352,6 +358,7 @@ fun MediaPosterCard(
                 shape = RoundedCornerShape(10.dp),
                 focusedScale = 1.05f,
                 unfocusedBorderColor = GrinchColors.Border,
+                focusRequester = focusRequester,
                 onClick = onClick
             )
             .background(GrinchColors.Surface, RoundedCornerShape(10.dp))
@@ -432,6 +439,9 @@ fun MediaCarouselRow(
     title: String,
     items: List<TmdbMedia>,
     cardWidth: Dp = 138.dp,
+    firstCardFocusRequester: FocusRequester? = null,
+    onUp: (() -> Boolean)? = null,
+    onDown: (() -> Boolean)? = null,
     onSeeAll: (() -> Unit)? = null,
     onSelect: (TmdbMedia) -> Unit
 ) {
@@ -452,6 +462,7 @@ fun MediaCarouselRow(
             if (onSeeAll != null) {
                 Row(
                     modifier = Modifier
+                        .tvSectionBoundary(onUp = onUp, onDown = onDown)
                         .tvFocusable(shape = RoundedCornerShape(6.dp), onClick = onSeeAll)
                         .padding(horizontal = 6.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -474,14 +485,16 @@ fun MediaCarouselRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .tvSectionBoundary(onUp = onUp, onDown = onDown)
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            items.take(20).forEach { media ->
+            items.take(20).forEachIndexed { idx, media ->
                 MediaPosterCard(
                     media = media,
                     width = cardWidth,
+                    focusRequester = if (idx == 0) firstCardFocusRequester else null,
                     onClick = { onSelect(media) }
                 )
             }
@@ -495,6 +508,7 @@ fun FilterChipItem(
     selected: Boolean,
     modifier: Modifier = Modifier,
     dotColor: Color? = null,
+    focusRequester: FocusRequester? = null,
     onClick: () -> Unit
 ) {
     Row(
@@ -503,6 +517,7 @@ fun FilterChipItem(
                 shape = RoundedCornerShape(8.dp),
                 focusedScale = 1.03f,
                 unfocusedBorderColor = if (selected) GrinchColors.AccentBright else GrinchColors.Border,
+                focusRequester = focusRequester,
                 onClick = onClick
             )
             .background(

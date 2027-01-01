@@ -74,10 +74,10 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
-import androidx.media3.common.Timeline
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
@@ -124,7 +124,6 @@ fun LiveTvPlayerScreen(
     val favorites by viewModel.tvFavorites.collectAsState()
     val epgGuide by viewModel.epgGuide.collectAsState()
     val healthRev by viewModel.healthRevision.collectAsState()
-    val delayRev by viewModel.delayRevision.collectAsState()
 
     val channel = activeChannel ?: channels.firstOrNull()
     if (channel == null) {
@@ -142,12 +141,13 @@ fun LiveTvPlayerScreen(
     // Snapshot stream list per channel session so health demotions NEVER reorder and skip the next stream during failover!
     val sortedStreams = remember(channel.id) { viewModel.getSortedStreams(channel) }
     var streamIndex by remember(channel.id) { mutableIntStateOf(0) }
+    var usePlatformHttp by remember(channel.id, streamIndex) { mutableStateOf(false) }
     var useProxyFallback by remember(channel.id, streamIndex) { mutableStateOf(false) }
     var isBuffering by remember(channel.id, streamIndex) { mutableStateOf(true) }
     var isPlaying by remember { mutableStateOf(true) }
     var streamError by remember(channel.id, streamIndex) { mutableStateOf<String?>(null) }
     var failoverMessage by remember(channel.id) { mutableStateOf<String?>(null) }
-    var retryToken by remember(channel.id, streamIndex, useProxyFallback) { mutableIntStateOf(0) }
+    var retryToken by remember(channel.id, streamIndex, usePlatformHttp, useProxyFallback) { mutableIntStateOf(0) }
 
     var overlayVisible by remember { mutableStateOf(true) }
     var interactionTick by remember { mutableIntStateOf(0) }
@@ -165,12 +165,11 @@ fun LiveTvPlayerScreen(
     val channelsDrawerCloseFocus = remember { FocusRequester() }
 
     val activeStream = sortedStreams.getOrNull(streamIndex) ?: channel.allStreams.first()
-    var liveMeasuredDelayMs by remember(activeStream.url) { mutableStateOf<Long?>(null) }
-    var qualityOptions by remember(channel.id, streamIndex, useProxyFallback) { mutableStateOf<List<VideoQualityOption>>(emptyList()) }
-    var selectedQualityKey by remember(channel.id, streamIndex, useProxyFallback) { mutableStateOf("auto") }
+    var qualityOptions by remember(channel.id, streamIndex, usePlatformHttp, useProxyFallback) { mutableStateOf<List<VideoQualityOption>>(emptyList()) }
+    var selectedQualityKey by remember(channel.id, streamIndex, usePlatformHttp, useProxyFallback) { mutableStateOf("auto") }
 
-    val activeDelayMs = remember(activeStream.url, liveMeasuredDelayMs, delayRev) {
-        liveMeasuredDelayMs ?: viewModel.getStreamDelayMs(activeStream.url)
+    val activeDelayMs = remember(activeStream.url) {
+        viewModel.estimateDelayMs(activeStream.url)
     }
     val effectiveNowMs = nowMs - activeDelayMs
 
@@ -181,13 +180,28 @@ fun LiveTvPlayerScreen(
     val fallbackLogoUrl = remember(channel.id, epgGuide) { viewModel.getChannelFallbackLogo(channel) }
 
     fun advanceToNextStream(reason: String, kind: StreamFailureKind) {
+        // Retry once with Android platform HTTP stack on immediate HTTP/TLS errors before failing over
+        if (kind == StreamFailureKind.HTTP_HARD &&
+            !usePlatformHttp &&
+            !useProxyFallback &&
+            !activeStream.url.startsWith("http://127.0.0.1")
+        ) {
+            failoverMessage = "$reason · essai moteur HTTP Android…"
+            usePlatformHttp = true
+            return
+        }
         viewModel.recordStreamFailure(activeStream.url, kind)
         val canTryProxy = !useProxyFallback &&
             !activeStream.url.startsWith("http://127.0.0.1") &&
             viewModel.localServerBaseUrl.isNotBlank() &&
-            kind == StreamFailureKind.HTTP_HARD
+            (kind == StreamFailureKind.HTTP_HARD || kind == StreamFailureKind.TIMEOUT)
         if (canTryProxy) {
-            failoverMessage = "Connexion directe impossible · essai via relais…"
+            failoverMessage = if (kind == StreamFailureKind.TIMEOUT) {
+                "Flux lent · essai via relais…"
+            } else {
+                "Connexion directe impossible · essai via relais…"
+            }
+            usePlatformHttp = false
             useProxyFallback = true
             return
         }
@@ -196,12 +210,13 @@ fun LiveTvPlayerScreen(
             failoverMessage = "$reason · passage au flux ${nextIdx + 1}/${sortedStreams.size}…"
             streamError = null
             isBuffering = true
+            usePlatformHttp = false
             useProxyFallback = false
             streamIndex = nextIdx
         } else {
             failoverMessage = null
             isBuffering = false
-            streamError = "Tous les flux de cette chaîne sont momentanément indisponibles."
+            streamError = "Tous les flux de cette chaîne sont indisponibles ($reason)."
         }
     }
 
@@ -275,16 +290,19 @@ fun LiveTvPlayerScreen(
         OkHttpClient.Builder()
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
     }
 
     val exoPlayer = remember {
-        ExoPlayer.Builder(context).build().apply {
-            playWhenReady = true
-            videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT
-        }
+        ExoPlayer.Builder(context)
+            .build()
+            .apply {
+                playWhenReady = true
+                videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT
+            }
     }
 
     fun bumpOverlay() {
@@ -296,24 +314,37 @@ fun LiveTvPlayerScreen(
     fun loadCurrentSource(url: String) {
         isBuffering = true
         streamError = null
-        val dsFactory = OkHttpDataSource.Factory(okHttpClient)
-            .setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        // Match Desktop EXE / server.ts IPTV headers, with Android DefaultHttpDataSource fallback on retry
+        val dsFactory: androidx.media3.datasource.HttpDataSource.Factory = if (usePlatformHttp) {
+            DefaultHttpDataSource.Factory()
+                .setUserAgent("GrinchTV/1.0 (Media Player)")
+                .setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(10_000)
+                .setReadTimeoutMs(16_000)
+                .setDefaultRequestProperties(mapOf("Accept" to "*/*"))
+        } else {
+            OkHttpDataSource.Factory(okHttpClient)
+                .setUserAgent("GrinchTV/1.0 (Media Player)")
+                .setDefaultRequestProperties(mapOf("Accept" to "*/*"))
+        }
         val uri = Uri.parse(url)
         val item = MediaItem.fromUri(uri)
         val lower = url.lowercase()
         val mediaSource = if (lower.contains(".mp4") || lower.contains(".mkv")) {
             ProgressiveMediaSource.Factory(dsFactory).createMediaSource(item)
         } else {
-            HlsMediaSource.Factory(dsFactory).setAllowChunklessPreparation(true).createMediaSource(item)
+            HlsMediaSource.Factory(dsFactory)
+                .setAllowChunklessPreparation(false)
+                .createMediaSource(item)
         }
         exoPlayer.setMediaSource(mediaSource)
         exoPlayer.prepare()
         exoPlayer.playWhenReady = true
     }
 
-    // Watchdog timeout: auto-advance to next flux if a stream hangs silently in BUFFERING / IDLE for 9s
-    LaunchedEffect(channel.id, streamIndex, useProxyFallback, retryToken) {
-        delay(9_000L)
+    // Watchdog timeout aligned with Desktop EXE (12s direct / 16s via proxy) so slow live/Vavoo streams aren't killed early
+    LaunchedEffect(channel.id, streamIndex, usePlatformHttp, useProxyFallback, retryToken) {
+        delay(if (useProxyFallback) 16_000L else 12_000L)
         if (streamError == null && (exoPlayer.playbackState != Player.STATE_READY || !exoPlayer.isPlaying)) {
             if (exoPlayer.playWhenReady) {
                 advanceToNextStream("Flux ${streamIndex + 1} trop lent", StreamFailureKind.TIMEOUT)
@@ -321,38 +352,8 @@ fun LiveTvPlayerScreen(
         }
     }
 
-    // Measure real per-stream live delay from ExoPlayer (PDT / live offset) every 2s
-    LaunchedEffect(activeStream.url, channel.id, streamIndex, useProxyFallback) {
-        val tmpWindow = Timeline.Window()
-        while (true) {
-            delay(2_000L)
-            if (exoPlayer.playbackState == Player.STATE_READY && exoPlayer.isPlaying) {
-                var measured: Long? = null
-                val liveOffset = exoPlayer.currentLiveOffset
-                if (liveOffset != C.TIME_UNSET && liveOffset in 0L..180_000L) {
-                    measured = liveOffset
-                } else {
-                    val tl = exoPlayer.currentTimeline
-                    if (!tl.isEmpty && exoPlayer.currentMediaItemIndex in 0 until tl.windowCount) {
-                        tl.getWindow(exoPlayer.currentMediaItemIndex, tmpWindow)
-                        if (tmpWindow.isLive && tmpWindow.windowStartTimeMs != C.TIME_UNSET && tmpWindow.windowStartTimeMs > 1_000_000_000_000L) {
-                            val streamWallMs = tmpWindow.windowStartTimeMs + exoPlayer.currentPosition
-                            val diff = System.currentTimeMillis() - streamWallMs
-                            if (diff in 0L..180_000L) {
-                                measured = diff
-                            }
-                        }
-                    }
-                }
-                if (measured != null) {
-                    liveMeasuredDelayMs = viewModel.recordAutoStreamDelayMs(activeStream.url, measured)
-                }
-            }
-        }
-    }
-
     // Attach ExoPlayer state, HLS track quality extraction, & automatic failover listener
-    DisposableEffect(channel.id, streamIndex, useProxyFallback, retryToken) {
+    DisposableEffect(channel.id, streamIndex, usePlatformHttp, useProxyFallback, retryToken) {
         exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
             .buildUpon()
             .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
@@ -412,7 +413,7 @@ fun LiveTvPlayerScreen(
 
             override fun onPlayerError(error: PlaybackException) {
                 isBuffering = false
-                advanceToNextStream("Flux ${streamIndex + 1} hors ligne", StreamFailureKind.HTTP_HARD)
+                advanceToNextStream("Flux ${streamIndex + 1} (${error.errorCodeName})", StreamFailureKind.HTTP_HARD)
             }
         }
         exoPlayer.addListener(listener)
@@ -532,6 +533,7 @@ fun LiveTvPlayerScreen(
                     modifier = Modifier
                         .tvFocusable(shape = RoundedCornerShape(8.dp), onClick = {
                             streamIndex = 0
+                            usePlatformHttp = false
                             useProxyFallback = false
                             failoverMessage = null
                             streamError = null

@@ -201,15 +201,6 @@ fun CinemaPlayerScreen(
     val epDurSecMap by viewModel.episodeDurationSeconds.collectAsState()
 
     val latestTarget by rememberUpdatedState(target)
-    val initialResumeMs = remember(target.id, target.type, target.season, target.episode) {
-        viewModel.getResumePositionMs(target)
-    }
-    var liveResumeMs by remember(target.id, target.type, target.season, target.episode) {
-        mutableLongStateOf(initialResumeMs)
-    }
-    var pendingResumeNotice by remember(target.id, target.type, target.season, target.episode) {
-        mutableStateOf(initialResumeMs > 5_000L)
-    }
 
     var activeSource by remember(target.id, target.type, target.season, target.episode) { mutableStateOf(PlayerSource.MOVIEZ) }
     var userPickedSource by remember(target.id, target.type, target.season, target.episode) { mutableStateOf(false) }
@@ -243,7 +234,7 @@ fun CinemaPlayerScreen(
     var interactionTick by remember { mutableIntStateOf(0) }
     var isBuffering by remember(activeSource, activeStream?.url) { mutableStateOf(true) }
     var isPlaying by remember { mutableStateOf(false) }
-    var positionMs by remember(target.id, target.type, target.season, target.episode) { mutableLongStateOf(initialResumeMs) }
+    var positionMs by remember(target.id, target.type, target.season, target.episode) { mutableLongStateOf(0L) }
     var durationMs by remember(target.id, target.type, target.season, target.episode) { mutableLongStateOf(0L) }
     var statusText by remember(target.id, target.type, target.season, target.episode) { mutableStateOf("Extraction directe du flux…") }
 
@@ -278,8 +269,6 @@ fun CinemaPlayerScreen(
         }
     }
 
-    val latestActiveStream by rememberUpdatedState(activeStream)
-
     fun bumpOverlay() {
         overlayVisible = true
         viewModel.isCinemaOverlayVisible = true
@@ -291,34 +280,7 @@ fun CinemaPlayerScreen(
         flashTick++
     }
 
-    fun saveExactProgress(ended: Boolean = false, syncRemote: Boolean = true, overridePosMs: Long? = null) {
-        val curTarget = latestTarget
-        val currentStream = latestActiveStream
-        if (currentStream == null && !ended && overridePosMs == null) return
-        val currentPosMs = (overridePosMs ?: runCatching { exoPlayer.currentPosition }.getOrDefault(positionMs)).coerceAtLeast(0L)
-        val currentDurMs = runCatching { exoPlayer.duration }.getOrDefault(durationMs).coerceAtLeast(0L)
-        if (!ended && currentPosMs > 1_000L) {
-            liveResumeMs = currentPosMs
-        }
-        val posSec = (currentPosMs / 1000L).toInt().coerceAtLeast(0)
-        val durSec = when {
-            currentDurMs > 10_000L -> (currentDurMs / 1000L).toInt()
-            else -> curTarget.durationSeconds?.takeIf { it > 0 }
-                ?: curTarget.durationMinutes?.takeIf { it > 0 }?.times(60)
-        }
-        if (posSec >= 2 || ended) {
-            viewModel.updatePlaybackProgressSeconds(
-                target = curTarget,
-                secondsWatched = posSec,
-                durationSeconds = durSec,
-                ended = ended,
-                syncRemote = syncRemote
-            )
-        }
-    }
-
     fun launchTargetEpisode(next: PlaybackTarget) {
-        saveExactProgress(ended = false, syncRemote = true)
         nextPromptOpen = false
         episodesMenuOpen = false
         fluxMenuOpen = false
@@ -329,13 +291,6 @@ fun CinemaPlayerScreen(
 
     fun playExtractedStream(src: PlayerSource, streams: List<ExtractedStream>, index: Int) {
         val srv = streams.getOrNull(index) ?: return
-        // Preserve exact timestamp across ANY provider / stream switch (Moviez <-> Nyxora <-> BlinkFlux MP4)
-        val curPos = runCatching { exoPlayer.currentPosition }.getOrDefault(0L)
-        if (activeStream != null && curPos > 1_000L) {
-            liveResumeMs = curPos
-            saveExactProgress(ended = false, syncRemote = false, overridePosMs = curPos)
-        }
-        pendingResumeNotice = liveResumeMs > 5_000L
         userPickedSource = true
         activeSource = src
         failedStreamKeys.remove(srv.url)
@@ -585,19 +540,19 @@ fun CinemaPlayerScreen(
         }
 
         isBuffering = true
-        var hasAppliedResume = false
         val ua = stream.headers["User-Agent"] ?: DESKTOP_UA
+        val filteredHeaders = stream.headers.filterKeys { !it.equals("User-Agent", ignoreCase = true) }
         val dsFactory: androidx.media3.datasource.HttpDataSource.Factory = if (stream.usePlatformHttp) {
             DefaultHttpDataSource.Factory()
                 .setUserAgent(ua)
                 .setAllowCrossProtocolRedirects(true)
                 .setConnectTimeoutMs(12_000)
                 .setReadTimeoutMs(20_000)
-                .setDefaultRequestProperties(stream.headers)
+                .setDefaultRequestProperties(filteredHeaders)
         } else {
             OkHttpDataSource.Factory(okHttpClient)
                 .setUserAgent(ua)
-                .setDefaultRequestProperties(stream.headers)
+                .setDefaultRequestProperties(filteredHeaders)
         }
 
         val uri = Uri.parse(stream.url)
@@ -606,7 +561,7 @@ fun CinemaPlayerScreen(
             itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
         }
         val mediaSource = if (stream.isHls) {
-            HlsMediaSource.Factory(dsFactory).setAllowChunklessPreparation(true).createMediaSource(itemBuilder.build())
+            HlsMediaSource.Factory(dsFactory).setAllowChunklessPreparation(false).createMediaSource(itemBuilder.build())
         } else {
             ProgressiveMediaSource.Factory(dsFactory).createMediaSource(itemBuilder.build())
         }
@@ -619,30 +574,9 @@ fun CinemaPlayerScreen(
                         isBuffering = false
                         durationMs = exoPlayer.duration.coerceAtLeast(0L)
                         statusText = "ExoPlayer · ${stream.label}"
-                        if (!hasAppliedResume) {
-                            hasAppliedResume = true
-                            val seekTargetMs = liveResumeMs
-                            if (seekTargetMs > 3_000L) {
-                                val dur = exoPlayer.duration
-                                val safeTarget = if (dur > 10_000L) {
-                                    seekTargetMs.coerceIn(0L, (dur - 2_000L).coerceAtLeast(0L))
-                                } else {
-                                    seekTargetMs
-                                }
-                                if (safeTarget > 3_000L) {
-                                    exoPlayer.seekTo(safeTarget)
-                                    positionMs = safeTarget
-                                    if (pendingResumeNotice) {
-                                        pendingResumeNotice = false
-                                        showFlash("Reprise à ${formatTimestampSeconds((safeTarget / 1000L).toInt())}")
-                                    }
-                                }
-                            }
-                        }
                     }
                     Player.STATE_ENDED -> {
                         isBuffering = false
-                        saveExactProgress(ended = true, syncRemote = true)
                         if (latestTarget.type == "tv" && nextEpisodeTarget != null) {
                             nextCountdown = 8
                             nextPromptOpen = true
@@ -723,13 +657,7 @@ fun CinemaPlayerScreen(
 
             override fun onPlayerError(error: PlaybackException) {
                 isBuffering = false
-                // Preserve exact stop timestamp before ANY retry / failover / provider change
-                val curPos = runCatching { exoPlayer.currentPosition }.getOrDefault(0L)
-                if (curPos > 1_000L) {
-                    liveResumeMs = curPos
-                    saveExactProgress(ended = false, syncRemote = false, overridePosMs = curPos)
-                    pendingResumeNotice = liveResumeMs > 5_000L
-                }
+                val errCode = error.errorCodeName
                 // If OkHttp failed (e.g. Cloudflare TLS check), retry once with Android platform HTTP stack!
                 if (!stream.usePlatformHttp && !failedStreamKeys.contains("${stream.url}#platform")) {
                     failedStreamKeys.add("${stream.url}#platform")
@@ -757,7 +685,7 @@ fun CinemaPlayerScreen(
                 } else {
                     activeStream = null
                     extractingActive = false
-                    statusText = "Flux indisponible sur ${activeSource.label} — changez dans Flux"
+                    statusText = "Flux indisponible ($errCode) sur ${activeSource.label} — changez dans Flux"
                     showFlash("Flux indisponible")
                     overlayVisible = true
                 }
@@ -776,34 +704,21 @@ fun CinemaPlayerScreen(
         interactionTick++
 
         onDispose {
-            val curPos = runCatching { exoPlayer.currentPosition }.getOrDefault(0L)
-            if (curPos > 1_000L) {
-                liveResumeMs = curPos
-                saveExactProgress(ended = false, syncRemote = false, overridePosMs = curPos)
-            }
             exoPlayer.removeListener(listener)
         }
     }
 
-    // Track real position/duration while native ExoPlayer is playing (save locally every 5s, sync remote every 30s)
+    // Simple HUD position/duration poll while native ExoPlayer is playing
     LaunchedEffect(target.id, target.type, target.season, target.episode, activeStream?.url) {
         if (activeStream == null) return@LaunchedEffect
-        var tick = 0
         while (true) {
             val curPos = exoPlayer.currentPosition.coerceAtLeast(0L)
             val curDur = exoPlayer.duration.coerceAtLeast(0L)
-            if (curPos > 1_000L) {
-                positionMs = curPos
-                liveResumeMs = curPos
-            }
+            positionMs = curPos
             if (curDur > 0L) {
                 durationMs = curDur
             }
             delay(500L)
-            tick++
-            if (tick % 10 == 0 && exoPlayer.isPlaying && curPos > 1_000L) {
-                saveExactProgress(ended = false, syncRemote = (tick % 60 == 0), overridePosMs = curPos)
-            }
         }
     }
 
@@ -819,7 +734,6 @@ fun CinemaPlayerScreen(
         if (playPauseSignal > 0 && activeStream != null && !nextPromptOpen) {
             if (exoPlayer.isPlaying) {
                 exoPlayer.pause()
-                saveExactProgress(syncRemote = true)
                 showFlash("Pause")
             } else {
                 exoPlayer.play()
@@ -833,7 +747,6 @@ fun CinemaPlayerScreen(
             val targetPos = (exoPlayer.currentPosition + seekDeltaMs).coerceIn(0L, exoPlayer.duration.coerceAtLeast(Long.MAX_VALUE))
             exoPlayer.seekTo(targetPos)
             positionMs = targetPos
-            liveResumeMs = targetPos
             showFlash(if (seekDeltaMs > 0L) "+10s" else "-10s")
         }
     }
@@ -869,7 +782,6 @@ fun CinemaPlayerScreen(
 
     DisposableEffect(Unit) {
         onDispose {
-            saveExactProgress(syncRemote = true)
             viewModel.isCinemaOverlayVisible = true
             viewModel.isCinemaNativeMode = false
             runCatching { exoPlayer.release() }
@@ -1038,7 +950,6 @@ fun CinemaPlayerScreen(
                                 shape = RoundedCornerShape(9.dp),
                                 unfocusedBorderColor = GrinchColors.BorderLight,
                                 onClick = {
-                                    saveExactProgress()
                                     onClose()
                                 }
                             )
@@ -1060,7 +971,6 @@ fun CinemaPlayerScreen(
                                     if (activeStream != null) {
                                         if (exoPlayer.isPlaying) {
                                             exoPlayer.pause()
-                                            saveExactProgress()
                                         } else {
                                             exoPlayer.play()
                                         }
@@ -2395,7 +2305,6 @@ fun CinemaPlayerScreen(
                                     unfocusedBorderColor = GrinchColors.BorderLight,
                                     onClick = {
                                         nextPromptOpen = false
-                                        liveResumeMs = 0L
                                         positionMs = 0L
                                         exoPlayer.seekTo(0L)
                                         exoPlayer.play()

@@ -7,8 +7,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -45,7 +43,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -60,7 +57,10 @@ import fr.grinchtv.app.ui.components.ChannelLogoBox
 import fr.grinchtv.app.ui.components.FilterChipItem
 import fr.grinchtv.app.ui.components.LiveEpgProgressBar
 import fr.grinchtv.app.ui.components.NativeInputField
+import fr.grinchtv.app.ui.components.TvFlowChipGroup
 import fr.grinchtv.app.ui.components.formatEpgTime
+import fr.grinchtv.app.ui.components.safeRequestFocus
+import fr.grinchtv.app.ui.components.tvSectionBoundary
 import fr.grinchtv.app.ui.theme.GrinchColors
 import fr.grinchtv.app.ui.theme.isTvDevice
 import fr.grinchtv.app.ui.theme.tvFocusable
@@ -68,19 +68,20 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Calendar
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LiveTvScreen(
     viewModel: MainViewModel,
     isWide: Boolean,
-    tonightMode: Boolean = false
+    tonightMode: Boolean = false,
+    forceTvInput: Boolean = false,
+    entryFocusRequester: FocusRequester? = null,
+    topNavFocusRequester: FocusRequester? = null
 ) {
     val context = LocalContext.current
-    val isTv = remember { isTvDevice(context) }
+    val isTv = remember(forceTvInput) { isTvDevice(context) || forceTvInput }
     val channels by viewModel.channels.collectAsState()
     val channelsLoading by viewModel.channelsLoading.collectAsState()
     val favorites by viewModel.tvFavorites.collectAsState()
-    val epgGuide by viewModel.epgGuide.collectAsState()
     val delayRev by viewModel.delayRevision.collectAsState()
     val healthRev by viewModel.healthRevision.collectAsState()
     val lastWatchedId by viewModel.lastWatchedChannelId.collectAsState()
@@ -93,6 +94,11 @@ fun LiveTvScreen(
     val scrollState = rememberScrollState()
     val scope = rememberCoroutineScope()
     val restoreFocusRequester = remember { FocusRequester() }
+    val searchFocus = remember { FocusRequester() }
+    val effectiveSearchFocus = entryFocusRequester ?: searchFocus
+    val categoryFirstFocus = remember { FocusRequester() }
+    val prevPageFocus = remember { FocusRequester() }
+    val nextPageFocus = remember { FocusRequester() }
     var pendingFocusTargetId by remember { mutableStateOf<String?>(null) }
 
     val cols = if (isWide) 3 else 1
@@ -140,6 +146,29 @@ fun LiveTvScreen(
     val totalPages = if (filtered.isEmpty()) 1 else ((filtered.size - 1) / pageSize) + 1
     val safePage = localPage.coerceIn(0, (totalPages - 1).coerceAtLeast(0))
     val pageItems = filtered.drop(safePage * pageSize).take(pageSize)
+    val rows = remember(pageItems, cols) { pageItems.chunked(cols) }
+
+    val gridRequesters = remember(tonightMode, safePage, rows.size, cols) {
+        List(rows.size) { r ->
+            List(rows[r].size) { FocusRequester() }
+        }
+    }
+
+    val downFromCategories: () -> Boolean = {
+        if (rows.isNotEmpty()) gridRequesters[0][0].safeRequestFocus() else false
+    }
+
+    val downFromLastRow: () -> Boolean = {
+        when {
+            totalPages > 1 && safePage + 1 < totalPages -> nextPageFocus.safeRequestFocus()
+            totalPages > 1 && safePage > 0 -> prevPageFocus.safeRequestFocus()
+            else -> false
+        }
+    }
+
+    val upFromPagination: () -> Boolean = {
+        if (rows.isNotEmpty()) gridRequesters[rows.lastIndex][0].safeRequestFocus() else categoryFirstFocus.safeRequestFocus()
+    }
 
     // When returning from LiveTvPlayerScreen, jump to the channel's page & restore D-pad focus onto it
     LaunchedEffect(restoreFocusId, channels.size) {
@@ -159,9 +188,9 @@ fun LiveTvScreen(
         if (targetIndex < 0) return@LaunchedEffect
         localPage = targetIndex / pageSize
         delay(120L)
-        runCatching { restoreFocusRequester.requestFocus() }
+        restoreFocusRequester.safeRequestFocus()
         delay(80L)
-        runCatching { restoreFocusRequester.requestFocus() }
+        restoreFocusRequester.safeRequestFocus()
         pendingFocusTargetId = null
         viewModel.consumeRestoreChannelFocus()
     }
@@ -216,6 +245,10 @@ fun LiveTvScreen(
 
             Box(
                 modifier = Modifier
+                    .tvSectionBoundary(
+                        onUp = { topNavFocusRequester.safeRequestFocus() },
+                        onDown = { effectiveSearchFocus.safeRequestFocus() }
+                    )
                     .tvFocusable(shape = RoundedCornerShape(8.dp), unfocusedBorderColor = GrinchColors.Border, onClick = {
                         viewModel.loadChannels()
                         viewModel.loadEpgGuide()
@@ -228,40 +261,55 @@ fun LiveTvScreen(
         }
 
         // Inline search bar (keyboard only opens on explicit OK/click on TV!)
-        NativeInputField(
-            value = searchQuery,
-            onValueChange = { searchQuery = it },
-            placeholder = if (isTv) "Appuyez sur OK pour chercher une chaîne ou un numéro…" else "Rechercher une chaîne TV ou un numéro…",
-            isTv = isTv
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .tvSectionBoundary(
+                    onUp = { topNavFocusRequester.safeRequestFocus() },
+                    onDown = { categoryFirstFocus.safeRequestFocus() }
+                )
+        ) {
+            NativeInputField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = if (isTv) "Appuyez sur OK pour chercher une chaîne ou un numéro…" else "Rechercher une chaîne TV ou un numéro…",
+                isTv = isTv,
+                containerFocusRequester = effectiveSearchFocus
+            )
+        }
 
-        // Categories (eager FlowRow on TV so EVERY category chip is visible & directly selectable!)
+        // Categories (deterministic multi-line D-pad navigation on TV!)
         if (isWide) {
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                verticalArrangement = Arrangement.spacedBy(7.dp)
-            ) {
-                categories.forEach { cat ->
-                    FilterChipItem(
-                        label = if (cat == "Favoris") "Favoris (${favorites.size})" else cat,
-                        selected = selectedCategory == cat,
-                        onClick = { selectedCategory = cat }
-                    )
-                }
+            TvFlowChipGroup(
+                items = categories,
+                firstChipFocusRequester = categoryFirstFocus,
+                onUp = { effectiveSearchFocus.safeRequestFocus() },
+                onDown = downFromCategories
+            ) { _, cat, fr ->
+                FilterChipItem(
+                    label = if (cat == "Favoris") "Favoris (${favorites.size})" else cat,
+                    selected = selectedCategory == cat,
+                    focusRequester = fr,
+                    onClick = { selectedCategory = cat }
+                )
             }
         } else {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .tvSectionBoundary(
+                        onUp = { effectiveSearchFocus.safeRequestFocus() },
+                        onDown = downFromCategories
+                    )
                     .horizontalScroll(rememberScrollState())
                     .padding(vertical = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-                categories.forEach { cat ->
+                categories.forEachIndexed { idx, cat ->
                     FilterChipItem(
                         label = if (cat == "Favoris") "Favoris (${favorites.size})" else cat,
                         selected = selectedCategory == cat,
+                        focusRequester = if (idx == 0) categoryFirstFocus else null,
                         onClick = { selectedCategory = cat }
                     )
                 }
@@ -293,20 +341,19 @@ fun LiveTvScreen(
                 }
             }
         } else {
-            // Eager chunked grid (zero LazyVerticalGrid -> 100% native D-pad focus across ALL TV boxes!)
-            val rows = pageItems.chunked(cols)
+            // Eager chunked grid with exact per-cell D-pad navigation!
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                rows.forEach { rowItems ->
+                rows.forEachIndexed { r, rowItems ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        rowItems.forEach { ch ->
+                        rowItems.forEachIndexed { c, ch ->
                             val primaryUrl = remember(ch.id, healthRev) {
                                 viewModel.getSortedStreams(ch).firstOrNull()?.url ?: ch.url
                             }
@@ -315,7 +362,35 @@ fun LiveTvScreen(
                             }
                             val isLastWatched = ch.id == lastWatchedId
                             val isRestoreTarget = ch.id == pendingFocusTargetId
-                            Box(modifier = Modifier.weight(1f)) {
+                            val cellFr = if (isRestoreTarget) restoreFocusRequester else gridRequesters.getOrNull(r)?.getOrNull(c)
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .tvSectionBoundary(
+                                        onUp = {
+                                            if (r > 0) {
+                                                val prevRow = gridRequesters[r - 1]
+                                                prevRow[c.coerceAtMost(prevRow.lastIndex)].safeRequestFocus()
+                                            } else {
+                                                categoryFirstFocus.safeRequestFocus()
+                                            }
+                                        },
+                                        onDown = {
+                                            if (r < rows.lastIndex) {
+                                                val nextRow = gridRequesters[r + 1]
+                                                nextRow[c.coerceAtMost(nextRow.lastIndex)].safeRequestFocus()
+                                            } else {
+                                                downFromLastRow()
+                                            }
+                                        },
+                                        onLeft = {
+                                            if (c > 0) gridRequesters[r][c - 1].safeRequestFocus() else true
+                                        },
+                                        onRight = {
+                                            if (c < rowItems.lastIndex) gridRequesters[r][c + 1].safeRequestFocus() else true
+                                        }
+                                    )
+                            ) {
                                 ChannelCard(
                                     channel = ch,
                                     logoUrl = viewModel.getChannelLogo(ch),
@@ -323,7 +398,7 @@ fun LiveTvScreen(
                                     isFavorite = favorites.contains(ch.id),
                                     isLastWatched = isLastWatched,
                                     isTv = isTv,
-                                    cardModifier = if (isRestoreTarget) Modifier.focusRequester(restoreFocusRequester) else Modifier,
+                                    focusRequester = cellFr,
                                     tonightMode = tonightMode,
                                     nowNext = viewModel.getNowNext(ch, nowMs - streamDelay),
                                     evening = if (tonightMode) viewModel.getEveningPrograms(ch, tonightTargetMs) else null,
@@ -343,6 +418,7 @@ fun LiveTvScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .tvSectionBoundary(onUp = upFromPagination)
                         .padding(top = 12.dp, bottom = 22.dp),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
@@ -353,6 +429,7 @@ fun LiveTvScreen(
                                 .tvFocusable(
                                     shape = RoundedCornerShape(10.dp),
                                     unfocusedBorderColor = GrinchColors.BorderLight,
+                                    focusRequester = prevPageFocus,
                                     onClick = {
                                         localPage = (safePage - 1).coerceAtLeast(0)
                                         scope.launch { scrollState.animateScrollTo(0) }
@@ -384,6 +461,7 @@ fun LiveTvScreen(
                                 .tvFocusable(
                                     shape = RoundedCornerShape(10.dp),
                                     unfocusedBorderColor = GrinchColors.Accent.copy(alpha = 0.6f),
+                                    focusRequester = nextPageFocus,
                                     onClick = {
                                         localPage = (safePage + 1).coerceAtMost(totalPages - 1)
                                         scope.launch { scrollState.animateScrollTo(0) }
@@ -414,7 +492,7 @@ private fun ChannelCard(
     isFavorite: Boolean,
     isLastWatched: Boolean = false,
     isTv: Boolean = false,
-    cardModifier: Modifier = Modifier,
+    focusRequester: FocusRequester? = null,
     tonightMode: Boolean,
     nowNext: fr.grinchtv.app.data.EpgNowNext,
     evening: fr.grinchtv.app.data.EpgEveningPrograms?,
@@ -434,12 +512,13 @@ private fun ChannelCard(
             }
     ) {
         Column(
-            modifier = cardModifier
+            modifier = Modifier
                 .fillMaxWidth()
                 .tvFocusable(
                     shape = RoundedCornerShape(11.dp),
                     focusedScale = 1f,
                     unfocusedBorderColor = if (isLastWatched) GrinchColors.Accent.copy(alpha = 0.65f) else GrinchColors.Border,
+                    focusRequester = focusRequester,
                     onFocusChange = { cardFocused = it },
                     onLongClick = onToggleFav,
                     onClick = onOpen

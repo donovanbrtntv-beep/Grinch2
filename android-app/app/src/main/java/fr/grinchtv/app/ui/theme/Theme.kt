@@ -25,6 +25,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -147,6 +149,7 @@ fun isTvDevice(context: Context): Boolean {
     val pm = context.packageManager
     if (pm.hasSystemFeature("android.software.leanback")) return true
     if (pm.hasSystemFeature("amazon.hardware.fire_tv")) return true
+    if (!pm.hasSystemFeature("android.hardware.touchscreen")) return true
     return false
 }
 
@@ -166,6 +169,7 @@ fun Modifier.tvFocusable(
     unfocusedBorderWidth: Dp = 1.dp,
     indication: Indication? = null,
     enabled: Boolean = true,
+    focusRequester: FocusRequester? = null,
     onFocusChange: ((Boolean) -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit
@@ -212,6 +216,7 @@ fun Modifier.tvFocusable(
                 )
             }
         }
+        .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
         .onFocusChanged {
             val nowFocused = it.isFocused || it.hasFocus
             if (focused != nowFocused) {
