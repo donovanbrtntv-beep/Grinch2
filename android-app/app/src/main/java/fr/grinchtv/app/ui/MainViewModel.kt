@@ -1087,6 +1087,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     else "$base/tv/${target.id}/$s/$e"
                 }
             }
+            PlayerSource.MOVIX -> {
+                if (target.type == "movie") "https://movix.taxi/movie/${target.id}"
+                else "https://movix.taxi/tv/${target.id}"
+            }
+            PlayerSource.WIFLIX -> "https://flemmix.mobi/"
+            PlayerSource.FRENCHSTREAM -> "https://fs2.site/"
         }
     }
 

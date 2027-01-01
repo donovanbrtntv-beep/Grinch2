@@ -280,7 +280,10 @@ class TmdbRepository {
                 }
             }.getOrDefault(false)
 
-            PlayerSource.NYXORA -> true
+            PlayerSource.NYXORA,
+            PlayerSource.MOVIX,
+            PlayerSource.WIFLIX,
+            PlayerSource.FRENCHSTREAM -> true
         }
     }
 

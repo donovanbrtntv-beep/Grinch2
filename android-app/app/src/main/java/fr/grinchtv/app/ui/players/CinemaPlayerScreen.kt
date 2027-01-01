@@ -194,7 +194,14 @@ fun CinemaPlayerScreen(
     val coroutineScope = rememberCoroutineScope()
 
     val orderedSources = remember {
-        listOf(PlayerSource.MOVIEZ, PlayerSource.NYXORA, PlayerSource.BLINKFLUX)
+        listOf(
+            PlayerSource.MOVIEZ,
+            PlayerSource.NYXORA,
+            PlayerSource.BLINKFLUX,
+            PlayerSource.MOVIX,
+            PlayerSource.WIFLIX,
+            PlayerSource.FRENCHSTREAM
+        )
     }
 
     val watchedMap by viewModel.watchedEpisodes.collectAsState()
@@ -559,20 +566,13 @@ fun CinemaPlayerScreen(
         }
 
         if (!userPickedSource) {
-            when (activeSource) {
-                PlayerSource.MOVIEZ -> {
-                    statusText = "Moviez indisponible · essai sur Nyxora…"
-                    activeSource = PlayerSource.NYXORA
-                    directExtractionDone = false
-                    return@LaunchedEffect
-                }
-                PlayerSource.NYXORA -> {
-                    statusText = "Nyxora indisponible · essai sur BlinkFlux MP4…"
-                    activeSource = PlayerSource.BLINKFLUX
-                    directExtractionDone = false
-                    return@LaunchedEffect
-                }
-                PlayerSource.BLINKFLUX -> {}
+            val nextIdx = orderedSources.indexOf(activeSource) + 1
+            if (nextIdx in orderedSources.indices) {
+                val nextSrc = orderedSources[nextIdx]
+                statusText = "${activeSource.label} indisponible · essai sur ${nextSrc.label}…"
+                activeSource = nextSrc
+                directExtractionDone = false
+                return@LaunchedEffect
             }
         }
 
@@ -754,16 +754,21 @@ fun CinemaPlayerScreen(
                     activeStream = ActiveNativeStream(next.url, next.headers, next.isHls, next.label, next.usePlatformHttp)
                     statusText = "Bascule auto · ${next.label}"
                     showFlash("Serveur suivant…")
-                } else if (!userPickedSource && activeSource == PlayerSource.MOVIEZ) {
-                    activeStream = null
-                    directExtractionDone = false
-                    activeSource = PlayerSource.NYXORA
-                    showFlash("Essai sur Nyxora…")
-                } else if (!userPickedSource && activeSource == PlayerSource.NYXORA) {
-                    activeStream = null
-                    directExtractionDone = false
-                    activeSource = PlayerSource.BLINKFLUX
-                    showFlash("Essai sur BlinkFlux…")
+                } else if (!userPickedSource) {
+                    val nextSrcIdx = orderedSources.indexOf(activeSource) + 1
+                    if (nextSrcIdx in orderedSources.indices) {
+                        val nextSrc = orderedSources[nextSrcIdx]
+                        activeStream = null
+                        directExtractionDone = false
+                        activeSource = nextSrc
+                        showFlash("Essai sur ${nextSrc.label}…")
+                    } else {
+                        activeStream = null
+                        extractingActive = false
+                        statusText = "Flux indisponible ($errCode) sur ${activeSource.label} — changez dans Flux"
+                        showFlash("Flux indisponible")
+                        overlayVisible = true
+                    }
                 } else {
                     activeStream = null
                     extractingActive = false
@@ -1846,36 +1851,40 @@ fun CinemaPlayerScreen(
                             }
                         }
                     } else {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            orderedSources.forEach { src ->
-                                val isSelected = src == browsingSource
-                                val count = sourceStreamsMap[src]?.size ?: 0
-                                Row(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .then(if (isSelected) Modifier.focusRequester(fluxProviderFocus) else Modifier)
-                                        .tvFocusable(
-                                            shape = RoundedCornerShape(9.dp),
-                                            unfocusedBorderColor = if (isSelected) GrinchColors.AccentBright else GrinchColors.Border,
-                                            onClick = { browsingSource = src }
-                                        )
-                                        .background(if (isSelected) GrinchColors.AccentSoft else GrinchColors.SurfaceElevated, RoundedCornerShape(9.dp))
-                                        .padding(horizontal = 9.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = src.label.substringBefore(' '),
-                                        color = if (isSelected) GrinchColors.AccentBright else Color.White,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 12.sp,
-                                        maxLines = 1
-                                    )
-                                    Text(
-                                        text = if (sourceLoadingMap[src] == true) "…" else "$count",
-                                        color = GrinchColors.TextMuted,
-                                        fontSize = 10.sp
-                                    )
+                        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            orderedSources.chunked(3).forEach { rowSources ->
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    rowSources.forEach { src ->
+                                        val isSelected = src == browsingSource
+                                        val count = sourceStreamsMap[src]?.size ?: 0
+                                        Row(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .then(if (isSelected) Modifier.focusRequester(fluxProviderFocus) else Modifier)
+                                                .tvFocusable(
+                                                    shape = RoundedCornerShape(9.dp),
+                                                    unfocusedBorderColor = if (isSelected) GrinchColors.AccentBright else GrinchColors.Border,
+                                                    onClick = { browsingSource = src }
+                                                )
+                                                .background(if (isSelected) GrinchColors.AccentSoft else GrinchColors.SurfaceElevated, RoundedCornerShape(9.dp))
+                                                .padding(horizontal = 9.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = src.label.substringBefore(' '),
+                                                color = if (isSelected) GrinchColors.AccentBright else Color.White,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 11.sp,
+                                                maxLines = 1
+                                            )
+                                            Text(
+                                                text = if (sourceLoadingMap[src] == true) "…" else "$count",
+                                                color = GrinchColors.TextMuted,
+                                                fontSize = 10.sp
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
