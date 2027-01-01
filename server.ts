@@ -88,8 +88,10 @@ async function safeFetch(rawUrl: string, headers: Record<string, string> = {}, t
       const response = await fetch(parsed.toString(), {
         method: 'GET',
         headers: {
-          'User-Agent': 'GrinchTV/1.0 (Media Player)',
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
           Accept: '*/*',
+          'Referer': `${parsed.protocol}//${parsed.host}/`,
+          'Origin': `${parsed.protocol}//${parsed.host}`,
           ...headers,
         },
         redirect: 'manual',

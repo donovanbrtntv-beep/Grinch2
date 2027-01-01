@@ -332,20 +332,28 @@ fun LiveTvPlayerScreen(
         isBuffering = true
         streamError = null
         try {
+            val ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            val uri = Uri.parse(url)
+            val host = uri.host ?: "iptv-org.github.io"
+            val reqProps = mapOf(
+                "Accept" to "*/*",
+                "User-Agent" to ua,
+                "Referer" to "https://$host/",
+                "Origin" to "https://$host"
+            )
             // Match Desktop EXE / server.ts IPTV headers, with Android DefaultHttpDataSource fallback on retry
             val dsFactory: androidx.media3.datasource.HttpDataSource.Factory = if (usePlatformHttp) {
                 DefaultHttpDataSource.Factory()
-                    .setUserAgent("GrinchTV/1.0 (Media Player)")
+                    .setUserAgent(ua)
                     .setAllowCrossProtocolRedirects(true)
-                    .setConnectTimeoutMs(10_000)
-                    .setReadTimeoutMs(16_000)
-                    .setDefaultRequestProperties(mapOf("Accept" to "*/*"))
+                    .setConnectTimeoutMs(12_000)
+                    .setReadTimeoutMs(20_000)
+                    .setDefaultRequestProperties(reqProps)
             } else {
                 OkHttpDataSource.Factory(okHttpClient)
-                    .setUserAgent("GrinchTV/1.0 (Media Player)")
-                    .setDefaultRequestProperties(mapOf("Accept" to "*/*"))
+                    .setUserAgent(ua)
+                    .setDefaultRequestProperties(reqProps)
             }
-            val uri = Uri.parse(url)
             val item = MediaItem.fromUri(uri)
             val pathLower = (uri.path ?: url).lowercase(java.util.Locale.US)
             val mediaSource = if (pathLower.contains(".m3u8")) {
