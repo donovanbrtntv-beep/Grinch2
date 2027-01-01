@@ -54,7 +54,15 @@ function renderInline(text: string): ReactNode[] {
 }
 
 function renderReleaseBody(raw: string): ReactNode {
-  const cleaned = raw.replace(/\r\n/g, '\n').trim();
+  const cleaned = raw
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .filter((line) => {
+      const l = line.trim().toLowerCase();
+      return !l.includes('full changelog') && !l.includes('github.com/');
+    })
+    .join('\n')
+    .trim();
   if (!cleaned) {
     return (
       <p className="text-sm text-[#aeb9ad]">

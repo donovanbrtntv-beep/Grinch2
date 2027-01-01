@@ -276,11 +276,20 @@ class AppUpdater(
         }
 
         val latestTag = release.tag_name.trim()
+        val sanitizedBody = release.body.orEmpty()
+            .lineSequence()
+            .filterNot { line ->
+                val l = line.trim()
+                l.contains("Full Changelog", ignoreCase = true) ||
+                    l.contains("github.com/", ignoreCase = true)
+            }
+            .joinToString("\n")
+            .trim()
         val fetchedNotes = ReleaseNotes(
             tag = latestTag,
             previousTag = compiledTag,
             title = release.name?.trim()?.takeIf { it.isNotEmpty() },
-            body = release.body?.trim().orEmpty(),
+            body = sanitizedBody,
             publishedAt = release.published_at?.trim()?.takeIf { it.isNotEmpty() }
         )
 

@@ -244,8 +244,17 @@ fun ReleaseNotesModal(
                     .weight(1f, fill = false)
                     .verticalScroll(rememberScrollState())
             ) {
+                val displayBody = notes.body
+                    .lineSequence()
+                    .filterNot { line ->
+                        val l = line.trim()
+                        l.contains("Full Changelog", ignoreCase = true) ||
+                            l.contains("github.com/", ignoreCase = true)
+                    }
+                    .joinToString("\n")
+                    .trim()
                 Text(
-                    text = notes.body.ifBlank { "Améliorations de stabilité et de performance." },
+                    text = displayBody.ifBlank { "Améliorations de stabilité et de performance." },
                     color = GrinchColors.TextSecondary,
                     fontSize = 13.sp,
                     lineHeight = 20.sp

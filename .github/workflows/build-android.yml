@@ -118,4 +118,4 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: release/GrinchTV-App.apk
-          generate_release_notes: true
+          generate_release_notes: false
