@@ -149,7 +149,7 @@ fun LiveTvPlayerScreen(
     // Snapshot stream list per channel session so health demotions NEVER reorder and skip the next stream during failover!
     val sortedStreams = remember(channel.id) { viewModel.getSortedStreams(channel) }
     var streamIndex by remember(channel.id) { mutableIntStateOf(0) }
-    var usePlatformHttp by remember(channel.id, streamIndex) { mutableStateOf(false) }
+    var usePlatformHttp by remember(channel.id, streamIndex) { mutableStateOf(true) }
     var useProxyFallback by remember(channel.id, streamIndex) { mutableStateOf(false) }
     var isBuffering by remember(channel.id, streamIndex) { mutableStateOf(true) }
     var isPlaying by remember { mutableStateOf(true) }
@@ -366,9 +366,9 @@ fun LiveTvPlayerScreen(
         }
     }
 
-    // Watchdog timeout aligned with Desktop EXE (12s direct / 16s via proxy) so slow live/Vavoo streams aren't killed early
+    // Watchdog timeout increased to 24s direct / 30s via proxy so slower live streams aren't killed prematurely on Mi Box
     LaunchedEffect(channel.id, streamIndex, usePlatformHttp, useProxyFallback, retryToken) {
-        delay(if (useProxyFallback) 16_000L else 12_000L)
+        delay(if (useProxyFallback) 30_000L else 24_000L)
         if (streamError == null && (exoPlayer.playbackState != Player.STATE_READY || !exoPlayer.isPlaying)) {
             if (exoPlayer.playWhenReady) {
                 advanceToNextStream("Flux ${streamIndex + 1} trop lent", StreamFailureKind.TIMEOUT)

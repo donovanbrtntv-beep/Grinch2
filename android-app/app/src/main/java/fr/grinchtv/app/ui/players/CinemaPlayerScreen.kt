@@ -123,7 +123,7 @@ private data class ActiveNativeStream(
     val headers: Map<String, String>,
     val isHls: Boolean,
     val label: String,
-    val usePlatformHttp: Boolean = false
+    val usePlatformHttp: Boolean = true
 )
 
 private data class CinemaVideoQuality(
@@ -835,6 +835,40 @@ fun CinemaPlayerScreen(
             tick++
             if (tick % 10 == 0 && exoPlayer.isPlaying && curPos > 1_000L) {
                 saveExactProgress(ended = false, syncRemote = (tick % 60 == 0), overridePosMs = curPos)
+            }
+        }
+    }
+
+    // Watchdog timeout for VOD/Cinema streams (15s): if buffering takes too long, auto-failover to next server/source
+    LaunchedEffect(activeStream?.url, isBuffering) {
+        if (activeStream != null && isBuffering) {
+            delay(15_000L)
+            if (activeStream != null && isBuffering && exoPlayer.playbackState != Player.STATE_READY) {
+                val cur = activeStream
+                if (cur != null) {
+                    failedStreamKeys.add(cur.url)
+                    val nextIdx = nativeServers.indexOfFirst { !failedStreamKeys.contains(it.url) }
+                    if (nextIdx >= 0) {
+                        val next = nativeServers[nextIdx]
+                        activeServerIndex = nextIdx
+                        activeStream = ActiveNativeStream(next.url, next.headers, next.isHls, next.label, next.usePlatformHttp)
+                        showFlash("Serveur suivant (délai)…")
+                    } else {
+                        val nextSrcIdx = orderedSources.indexOf(activeSource) + 1
+                        if (nextSrcIdx in orderedSources.indices) {
+                            activeSource = orderedSources[nextSrcIdx]
+                            activeStream = null
+                            directExtractionDone = false
+                            showFlash("Essai sur ${activeSource.label}…")
+                        } else {
+                            activeStream = null
+                            extractingActive = false
+                            statusText = "Flux trop lent ou indisponible"
+                            showFlash("Flux indisponible")
+                            overlayVisible = true
+                        }
+                    }
+                }
             }
         }
     }
