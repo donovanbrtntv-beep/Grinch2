@@ -80,12 +80,12 @@ object GrinchDohDns : Dns {
     override fun lookup(hostname: String): List<InetAddress> {
         val key = hostname.lowercase(Locale.US)
         if (key == "localhost" || key == "127.0.0.1" || key.endsWith(".local")) {
-            return Dns.SYSTEM.lookup(hostname)
+            return runCatching { Dns.SYSTEM.lookup(hostname) }.getOrDefault(emptyList())
         }
         val now = System.currentTimeMillis()
         cache[key]?.let { if (it.expiresAt > now && it.addrs.isNotEmpty()) return it.addrs }
 
-        // Try system DNS first if fast and valid; sort IPv4 before IPv6 for TVs with broken IPv6
+        // Try system DNS first
         val systemResult = runCatching { Dns.SYSTEM.lookup(hostname) }
             .getOrNull()
             ?.sortedBy { if (it is java.net.Inet4Address) 0 else 1 }
@@ -94,13 +94,18 @@ object GrinchDohDns : Dns {
             return systemResult
         }
 
-        val dohResult = resolveViaDoh(key)
+        val dohResult = runCatching { resolveViaDoh(key) }.getOrDefault(emptyList())
         if (dohResult.isNotEmpty()) {
             cache[key] = CacheEntry(dohResult, now + 10 * 60_000L)
             return dohResult
         }
 
-        return systemResult ?: Dns.SYSTEM.lookup(hostname)
+        val fallback = runCatching { Dns.SYSTEM.lookup(hostname) }.getOrDefault(emptyList())
+        if (fallback.isNotEmpty()) {
+            cache[key] = CacheEntry(fallback, now + 2 * 60_000L)
+            return fallback
+        }
+        return systemResult ?: listOf(InetAddress.getByName("127.0.0.1"))
     }
 
     private fun looksBlockedIp(addrs: List<InetAddress>): Boolean {
