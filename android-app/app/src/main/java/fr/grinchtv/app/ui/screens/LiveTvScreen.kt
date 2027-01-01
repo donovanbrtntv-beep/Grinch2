@@ -27,7 +27,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.NightlightRound
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Tv
@@ -55,7 +54,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -91,7 +90,6 @@ fun LiveTvScreen(
     val isTv = remember { isTvDevice(context) }
     val channels by viewModel.channels.collectAsState()
     val channelsLoading by viewModel.channelsLoading.collectAsState()
-    val activeChannel by viewModel.activeChannel.collectAsState()
     val favorites by viewModel.tvFavorites.collectAsState()
     val epgGuide by viewModel.epgGuide.collectAsState()
     val delayRev by viewModel.delayRevision.collectAsState()
@@ -105,7 +103,8 @@ fun LiveTvScreen(
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val gridState = rememberLazyGridState()
     val restoreFocusRequester = remember { FocusRequester() }
-    val searchFocus = remember(primaryFocus) { primaryFocus ?: FocusRequester() }
+    val tonightFocus = remember(primaryFocus) { primaryFocus ?: FocusRequester() }
+    val searchFocus = remember { FocusRequester() }
     val firstCategoryFocus = remember { FocusRequester() }
     val firstChannelFocus = remember { FocusRequester() }
     var pendingFocusTargetId by remember { mutableStateOf<String?>(null) }
@@ -234,7 +233,8 @@ fun LiveTvScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Row(
                     modifier = Modifier
-                        .onPreviewKeyEvent { ev ->
+                        .focusRequester(tonightFocus)
+                        .onKeyEvent { ev ->
                             if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionDown) {
                                 runCatching { searchFocus.requestFocus(); true }.getOrDefault(false)
                             } else {
@@ -247,9 +247,9 @@ fun LiveTvScreen(
                             onClick = { tonightMode = !tonightMode }
                         )
                         .background(if (tonightMode) GrinchColors.Accent else GrinchColors.SurfaceElevated, RoundedCornerShape(8.dp))
-                        .padding(horizontal = 11.dp, vertical = 7.dp),
+                        .padding(horizontal = 13.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Icon(
                         Icons.Rounded.NightlightRound,
@@ -260,37 +260,14 @@ fun LiveTvScreen(
                     Text(
                         "Ce soir",
                         color = if (tonightMode) GrinchColors.OnAccent else GrinchColors.TextPrimary,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 12.sp
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.5.sp
                     )
-                }
-
-                if (activeChannel != null) {
-                    Row(
-                        modifier = Modifier
-                            .onPreviewKeyEvent { ev ->
-                                if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionDown) {
-                                    runCatching { searchFocus.requestFocus(); true }.getOrDefault(false)
-                                } else {
-                                    false
-                                }
-                            }
-                            .tvFocusable(shape = RoundedCornerShape(8.dp), onClick = { viewModel.openTvPlayer(activeChannel) })
-                            .background(GrinchColors.Accent, RoundedCornerShape(8.dp))
-                            .padding(horizontal = 11.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(Icons.Rounded.Fullscreen, contentDescription = null, tint = GrinchColors.OnAccent, modifier = Modifier.size(17.dp))
-                        if (isWide) {
-                            Text("Plein écran", color = GrinchColors.OnAccent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                        }
-                    }
                 }
 
                 Box(
                     modifier = Modifier
-                        .onPreviewKeyEvent { ev ->
+                        .onKeyEvent { ev ->
                             if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionDown) {
                                 runCatching { searchFocus.requestFocus(); true }.getOrDefault(false)
                             } else {
@@ -302,7 +279,7 @@ fun LiveTvScreen(
                             viewModel.loadEpgGuide()
                         })
                         .background(GrinchColors.SurfaceElevated, RoundedCornerShape(8.dp))
-                        .padding(7.dp)
+                        .padding(8.dp)
                 ) {
                     Icon(Icons.Rounded.Refresh, contentDescription = "Actualiser", tint = GrinchColors.TextSecondary, modifier = Modifier.size(17.dp))
                 }
@@ -335,12 +312,11 @@ fun LiveTvScreen(
                     selected = selectedCategory == cat,
                     modifier = Modifier
                         .then(if (catIndex == 0) Modifier.focusRequester(firstCategoryFocus) else Modifier)
-                        .onPreviewKeyEvent { ev ->
-                            if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                            when (ev.key) {
-                                Key.DirectionDown -> moveToFirstChannel()
-                                Key.DirectionUp -> runCatching { searchFocus.requestFocus(); true }.getOrDefault(false)
-                                else -> false
+                        .onKeyEvent { ev ->
+                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionDown) {
+                                if (focusManager.moveFocus(FocusDirection.Down)) true else moveToFirstChannel()
+                            } else {
+                                false
                             }
                         },
                     onClick = { selectedCategory = cat }
@@ -389,19 +365,7 @@ fun LiveTvScreen(
                         isTv = isTv,
                         cardModifier = Modifier
                             .then(if (index == 0) Modifier.focusRequester(firstChannelFocus) else Modifier)
-                            .then(if (isRestoreTarget) Modifier.focusRequester(restoreFocusRequester) else Modifier)
-                            .onPreviewKeyEvent { ev ->
-                                if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionUp) {
-                                    val info = gridState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
-                                    if (gridState.firstVisibleItemIndex == 0 && info != null && info.row == 0) {
-                                        runCatching { firstCategoryFocus.requestFocus(); true }.getOrDefault(false)
-                                    } else {
-                                        false
-                                    }
-                                } else {
-                                    false
-                                }
-                            },
+                            .then(if (isRestoreTarget) Modifier.focusRequester(restoreFocusRequester) else Modifier),
                         tonightMode = tonightMode,
                         nowNext = viewModel.getNowNext(ch, nowMs - streamDelay),
                         evening = if (tonightMode) viewModel.getEveningPrograms(ch, tonightTargetMs) else null,

@@ -318,17 +318,24 @@ data class WatchHistoryItem(
     val season: Int? = null,
     val episode: Int? = null,
     val progressMinutes: Int? = null,
+    val progressSeconds: Int? = null,
+    val durationSeconds: Int? = null,
     val lang: String = "vf",
     val isAnime: Boolean? = null,
     val updatedAt: Long = System.currentTimeMillis()
 ) {
     fun subtitle(): String {
-        val minPart = if ((progressMinutes ?: 0) > 0) " · ${progressMinutes} min" else ""
+        val exactSec = (progressSeconds ?: 0).coerceAtLeast(0)
+        val timePart = when {
+            exactSec > 0 -> " · ${formatTimestampSeconds(exactSec)}"
+            (progressMinutes ?: 0) > 0 -> " · ${progressMinutes} min"
+            else -> ""
+        }
         val langPart = " · ${lang.uppercase()}"
         return if (type == "tv") {
-            "S${season ?: 1} E${episode ?: 1}$minPart$langPart"
+            "S${season ?: 1} E${episode ?: 1}$timePart$langPart"
         } else {
-            "Film$minPart$langPart"
+            "Film$timePart$langPart"
         }
     }
 
@@ -428,9 +435,23 @@ data class PlaybackTarget(
     val episode: Int = 1,
     val progressMinutes: Int? = null,
     val durationMinutes: Int? = null,
+    val progressSeconds: Int? = null,
+    val durationSeconds: Int? = null,
     val lang: String = "vf",
     val isAnime: Boolean = false
 )
+
+fun formatTimestampSeconds(totalSeconds: Int): String {
+    val safe = totalSeconds.coerceAtLeast(0)
+    val h = safe / 3600
+    val m = (safe % 3600) / 60
+    val s = safe % 60
+    return if (h > 0) {
+        "${h}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}"
+    } else {
+        "${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}"
+    }
+}
 
 @Serializable
 data class SessionState(

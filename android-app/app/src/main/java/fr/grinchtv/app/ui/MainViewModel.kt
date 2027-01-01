@@ -176,6 +176,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _episodeDurations = MutableStateFlow(store.loadEpisodeDurations())
     val episodeDurations: StateFlow<Map<Int, Map<String, Int>>> = _episodeDurations.asStateFlow()
 
+    private val _episodeProgressSeconds = MutableStateFlow(store.loadEpisodeProgressSeconds())
+    val episodeProgressSeconds: StateFlow<Map<Int, Map<String, Int>>> = _episodeProgressSeconds.asStateFlow()
+
+    private val _episodeDurationSeconds = MutableStateFlow(store.loadEpisodeDurationSeconds())
+    val episodeDurationSeconds: StateFlow<Map<Int, Map<String, Int>>> = _episodeDurationSeconds.asStateFlow()
+
+    private val _movieProgressSeconds = MutableStateFlow(store.loadMovieProgressSeconds())
+    val movieProgressSeconds: StateFlow<Map<Int, Int>> = _movieProgressSeconds.asStateFlow()
+
+    private val _movieDurationSeconds = MutableStateFlow(store.loadMovieDurationSeconds())
+    val movieDurationSeconds: StateFlow<Map<Int, Int>> = _movieDurationSeconds.asStateFlow()
+
     private val _streamConfig = MutableStateFlow(store.loadStreamConfig())
     val streamConfig: StateFlow<StreamConfig> = _streamConfig.asStateFlow()
 
@@ -282,8 +294,87 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun playMedia(target: PlaybackTarget) {
-        _playbackTarget.value = target
-        addToHistory(target)
+        val enriched = enrichTargetWithSavedProgress(target)
+        _playbackTarget.value = enriched
+        addToHistory(enriched)
+    }
+
+    /** Switches directly to another episode/movie while keeping the player open. */
+    fun switchPlaybackTarget(target: PlaybackTarget) {
+        val enriched = enrichTargetWithSavedProgress(target)
+        _playbackTarget.value = enriched
+        addToHistory(enriched)
+    }
+
+    private fun enrichTargetWithSavedProgress(target: PlaybackTarget): PlaybackTarget {
+        // Explicit 0 means "replay from beginning" — do not override with saved position
+        if (target.progressSeconds == 0) return target
+        val savedSec = if (target.type == "tv") {
+            getEpisodeProgressSeconds(target.id, target.season, target.episode)
+        } else {
+            getMovieProgressSeconds(target.id)
+        }
+        val savedDurSec = if (target.type == "tv") {
+            getEpisodeDurationSeconds(target.id, target.season, target.episode)
+        } else {
+            getMovieDurationSeconds(target.id)
+        }
+        val histEntry = _history.value.firstOrNull {
+            it.type == target.type && it.id == target.id &&
+                (target.type != "tv" || ((it.season ?: 1) == target.season && (it.episode ?: 1) == target.episode))
+        }
+        val bestSec = when {
+            (target.progressSeconds ?: 0) > 0 -> target.progressSeconds!!
+            savedSec > 0 -> savedSec
+            (histEntry?.progressSeconds ?: 0) > 0 -> histEntry!!.progressSeconds!!
+            (target.progressMinutes ?: 0) > 0 -> target.progressMinutes!! * 60
+            (histEntry?.progressMinutes ?: 0) > 0 -> histEntry!!.progressMinutes!! * 60
+            else -> 0
+        }
+        val bestDurSec = when {
+            (target.durationSeconds ?: 0) > 0 -> target.durationSeconds!!
+            savedDurSec > 0 -> savedDurSec
+            (histEntry?.durationSeconds ?: 0) > 0 -> histEntry!!.durationSeconds!!
+            (target.durationMinutes ?: 0) > 0 -> target.durationMinutes!! * 60
+            else -> 0
+        }
+        return target.copy(
+            progressSeconds = bestSec.takeIf { it > 0 },
+            durationSeconds = bestDurSec.takeIf { it > 0 },
+            progressMinutes = (bestSec / 60).takeIf { it > 0 } ?: target.progressMinutes,
+            durationMinutes = (bestDurSec / 60).takeIf { it > 0 } ?: target.durationMinutes
+        )
+    }
+
+    /** Single source of truth for exact cross-stream/cross-provider resume position in milliseconds. */
+    fun getResumePositionMs(target: PlaybackTarget): Long {
+        if (target.progressSeconds == 0) return 0L
+        val savedSec = if (target.type == "tv") {
+            getEpisodeProgressSeconds(target.id, target.season, target.episode)
+        } else {
+            getMovieProgressSeconds(target.id)
+        }
+        val savedDurSec = if (target.type == "tv") {
+            getEpisodeDurationSeconds(target.id, target.season, target.episode)
+        } else {
+            getMovieDurationSeconds(target.id)
+        }
+        val histEntry = _history.value.firstOrNull {
+            it.type == target.type && it.id == target.id &&
+                (target.type != "tv" || ((it.season ?: 1) == target.season && (it.episode ?: 1) == target.episode))
+        }
+        val sec = when {
+            savedSec > 0 -> savedSec
+            (target.progressSeconds ?: 0) > 0 -> target.progressSeconds!!
+            (histEntry?.progressSeconds ?: 0) > 0 -> histEntry!!.progressSeconds!!
+            (target.progressMinutes ?: 0) > 0 -> target.progressMinutes!! * 60
+            (histEntry?.progressMinutes ?: 0) > 0 -> histEntry!!.progressMinutes!! * 60
+            else -> 0
+        }
+        val dur = savedDurSec.takeIf { it > 0 } ?: target.durationSeconds ?: 0
+        // If already finished (>= 96%), restart cleanly at 0 unless user is actively resuming earlier
+        if (dur > 60 && sec >= (dur * 0.96f).toInt()) return 0L
+        return if (sec >= 3) sec.toLong() * 1000L else 0L
     }
 
     fun closeCinemaPlayer() { _playbackTarget.value = null }
@@ -568,6 +659,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun addToHistory(target: PlaybackTarget) {
+        val existing = _history.value.firstOrNull { it.type == target.type && it.id == target.id }
+        val sameEpisode = target.type != "tv" ||
+            ((existing?.season ?: 1) == target.season && (existing?.episode ?: 1) == target.episode)
+        val keepSec = target.progressSeconds
+            ?: if (sameEpisode) existing?.progressSeconds else null
+        val keepDurSec = target.durationSeconds
+            ?: if (sameEpisode) existing?.durationSeconds else null
+        val keepMin = target.progressMinutes
+            ?: (keepSec?.div(60)?.takeIf { it > 0 })
+            ?: if (sameEpisode) existing?.progressMinutes else null
+
         val entry = WatchHistoryItem(
             id = target.id,
             type = target.type,
@@ -577,7 +679,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             release_year = target.releaseYear,
             season = if (target.type == "tv") target.season else null,
             episode = if (target.type == "tv") target.episode else null,
-            progressMinutes = target.progressMinutes,
+            progressMinutes = keepMin,
+            progressSeconds = keepSec?.takeIf { it > 0 },
+            durationSeconds = keepDurSec?.takeIf { it > 0 },
             lang = target.lang,
             isAnime = if (target.isAnime) true else null,
             updatedAt = System.currentTimeMillis()
@@ -596,14 +700,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         durationMinutes: Int?,
         ended: Boolean
     ) {
-        val safeMin = minutesWatched.coerceAtLeast(0)
+        updatePlaybackProgressSeconds(
+            target = target,
+            secondsWatched = minutesWatched.coerceAtLeast(0) * 60,
+            durationSeconds = durationMinutes?.takeIf { it > 0 }?.times(60),
+            ended = ended,
+            syncRemote = true
+        )
+    }
+
+    fun updatePlaybackProgressSeconds(
+        target: PlaybackTarget,
+        secondsWatched: Int,
+        durationSeconds: Int?,
+        ended: Boolean,
+        syncRemote: Boolean = true
+    ) {
+        val safeSec = secondsWatched.coerceAtLeast(0)
+        val safeDurSec = durationSeconds?.takeIf { it > 0 }
+        val safeMin = safeSec / 60
+        val safeDurMin = safeDurSec?.div(60)?.takeIf { it > 0 }
+
         val nextHist = _history.value.toMutableList()
         val idx = nextHist.indexOfFirst { it.type == target.type && it.id == target.id }
-        val updated = if (idx >= 0) {
-            nextHist[idx].copy(
+        val prev = if (idx >= 0) nextHist[idx] else null
+        val sameEp = target.type != "tv" ||
+            ((prev?.season ?: 1) == target.season && (prev?.episode ?: 1) == target.episode)
+        val storedSec = when {
+            ended -> safeDurSec ?: safeSec.takeIf { it > 0 }
+            safeSec > 0 -> safeSec
+            sameEp -> prev?.progressSeconds
+            else -> null
+        }
+        val storedDur = safeDurSec ?: if (sameEp) prev?.durationSeconds else null
+        val storedMin = (storedSec?.div(60))?.takeIf { it > 0 } ?: if (sameEp) prev?.progressMinutes else null
+
+        val updated = if (prev != null) {
+            prev.copy(
                 season = if (target.type == "tv") target.season else null,
                 episode = if (target.type == "tv") target.episode else null,
-                progressMinutes = safeMin.takeIf { it > 0 } ?: nextHist[idx].progressMinutes,
+                progressMinutes = storedMin,
+                progressSeconds = storedSec,
+                durationSeconds = storedDur,
                 updatedAt = System.currentTimeMillis()
             )
         } else {
@@ -616,7 +754,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 release_year = target.releaseYear,
                 season = if (target.type == "tv") target.season else null,
                 episode = if (target.type == "tv") target.episode else null,
-                progressMinutes = safeMin.takeIf { it > 0 },
+                progressMinutes = storedMin,
+                progressSeconds = storedSec,
+                durationSeconds = storedDur,
                 lang = target.lang,
                 isAnime = if (target.isAnime) true else null,
                 updatedAt = System.currentTimeMillis()
@@ -630,28 +770,65 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         if (target.type == "tv") {
             val key = LocalStore.makeEpisodeKey(target.season, target.episode)
+            val savedSecVal = if (ended && safeDurSec != null) safeDurSec else safeSec
+
+            val progSecMap = _episodeProgressSeconds.value.toMutableMap()
+            val innerSec = progSecMap[target.id].orEmpty().toMutableMap()
+            if (savedSecVal > 0 || ended) {
+                innerSec[key] = savedSecVal
+                progSecMap[target.id] = innerSec
+                _episodeProgressSeconds.value = progSecMap
+                store.saveEpisodeProgressSeconds(progSecMap)
+            }
+
+            if (safeDurSec != null) {
+                val durSecMap = _episodeDurationSeconds.value.toMutableMap()
+                val innerDurSec = durSecMap[target.id].orEmpty().toMutableMap()
+                innerDurSec[key] = safeDurSec
+                durSecMap[target.id] = innerDurSec
+                _episodeDurationSeconds.value = durSecMap
+                store.saveEpisodeDurationSeconds(durSecMap)
+            }
+
             val progMap = _episodeProgress.value.toMutableMap()
             val inner = progMap[target.id].orEmpty().toMutableMap()
-            inner[key] = safeMin
+            inner[key] = if (ended && safeDurMin != null) safeDurMin else safeMin
             progMap[target.id] = inner
             _episodeProgress.value = progMap
             store.saveEpisodeProgress(progMap)
 
-            if (durationMinutes != null && durationMinutes > 0) {
+            if (safeDurMin != null) {
                 val durMap = _episodeDurations.value.toMutableMap()
                 val innerDur = durMap[target.id].orEmpty().toMutableMap()
-                innerDur[key] = durationMinutes
+                innerDur[key] = safeDurMin
                 durMap[target.id] = innerDur
                 _episodeDurations.value = durMap
                 store.saveEpisodeDurations(durMap)
             }
 
-            if (ended || (durationMinutes != null && durationMinutes > 0 && safeMin.toFloat() / durationMinutes >= 0.88f)) {
+            if (ended || (safeDurSec != null && safeDurSec > 60 && safeSec.toFloat() / safeDurSec >= 0.90f)) {
                 markEpisodeWatched(target.id, target.season, target.episode, true)
             }
+        } else {
+            val savedSecVal = if (ended && safeDurSec != null) safeDurSec else safeSec
+            if (savedSecVal > 0 || ended) {
+                val map = _movieProgressSeconds.value.toMutableMap()
+                map[target.id] = savedSecVal
+                _movieProgressSeconds.value = map
+                store.saveMovieProgressSeconds(map)
+            }
+            if (safeDurSec != null) {
+                val map = _movieDurationSeconds.value.toMutableMap()
+                map[target.id] = safeDurSec
+                _movieDurationSeconds.value = map
+                store.saveMovieDurationSeconds(map)
+            }
         }
-        _session.value?.let { s ->
-            viewModelScope.launch { firebase.upsertHistoryItem(s, updated) }
+
+        if (syncRemote) {
+            _session.value?.let { s ->
+                viewModelScope.launch { firebase.upsertHistoryItem(s, updated) }
+            }
         }
     }
 
@@ -703,6 +880,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun getEpisodeDurationMinutes(tvId: Int, season: Int, episode: Int): Int =
         _episodeDurations.value[tvId]?.get(LocalStore.makeEpisodeKey(season, episode)) ?: 0
+
+    fun getEpisodeProgressSeconds(tvId: Int, season: Int, episode: Int): Int {
+        val key = LocalStore.makeEpisodeKey(season, episode)
+        val exact = _episodeProgressSeconds.value[tvId]?.get(key) ?: 0
+        if (exact > 0) return exact
+        return (_episodeProgress.value[tvId]?.get(key) ?: 0) * 60
+    }
+
+    fun getEpisodeDurationSeconds(tvId: Int, season: Int, episode: Int): Int {
+        val key = LocalStore.makeEpisodeKey(season, episode)
+        val exact = _episodeDurationSeconds.value[tvId]?.get(key) ?: 0
+        if (exact > 0) return exact
+        return (_episodeDurations.value[tvId]?.get(key) ?: 0) * 60
+    }
+
+    fun getMovieProgressSeconds(movieId: Int): Int =
+        _movieProgressSeconds.value[movieId] ?: 0
+
+    fun getMovieDurationSeconds(movieId: Int): Int =
+        _movieDurationSeconds.value[movieId] ?: 0
 
     // ==================== STREAM CONFIG & SETTINGS ====================
 

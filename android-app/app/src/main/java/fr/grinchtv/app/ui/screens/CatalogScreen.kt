@@ -38,7 +38,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
@@ -78,7 +78,6 @@ fun CatalogScreen(
     val gridState = rememberLazyGridState()
 
     val providerFocus = remember(primaryFocus) { primaryFocus ?: FocusRequester() }
-    val genreFocus = remember { FocusRequester() }
     val firstCardFocus = remember { FocusRequester() }
 
     LaunchedEffect(tab) {
@@ -100,6 +99,14 @@ fun CatalogScreen(
             true
         } else {
             focusManager.moveFocus(FocusDirection.Down)
+        }
+    }
+
+    val chipDownFallback: Modifier = Modifier.onKeyEvent { ev ->
+        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionDown) {
+            if (focusManager.moveFocus(FocusDirection.Down)) true else moveToFirstCard()
+        } else {
+            false
         }
     }
 
@@ -140,14 +147,6 @@ fun CatalogScreen(
                     FilterChipItem(
                         label = sortLabel,
                         selected = state.sortBy == sortKey,
-                        modifier = Modifier.onPreviewKeyEvent { ev ->
-                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionDown) {
-                                runCatching { providerFocus.requestFocus(); true }
-                                    .getOrElse { moveToFirstCard() }
-                            } else {
-                                false
-                            }
-                        },
                         onClick = { viewModel.updateCatalogFilter(tab, sortBy = sortKey) }
                     )
                 }
@@ -165,17 +164,7 @@ fun CatalogScreen(
                     selected = state.selectedProviderId == null,
                     modifier = Modifier
                         .focusRequester(providerFocus)
-                        .onPreviewKeyEvent { ev ->
-                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionDown) {
-                                if (state.genres.isNotEmpty()) {
-                                    runCatching { genreFocus.requestFocus(); true }.getOrElse { moveToFirstCard() }
-                                } else {
-                                    moveToFirstCard()
-                                }
-                            } else {
-                                false
-                            }
-                        },
+                        .then(chipDownFallback),
                     onClick = { viewModel.updateCatalogFilter(tab, providerId = null, updateProvider = true) }
                 )
             }
@@ -183,17 +172,7 @@ fun CatalogScreen(
                 FilterChipItem(
                     label = p.name,
                     selected = state.selectedProviderId == p.id,
-                    modifier = Modifier.onPreviewKeyEvent { ev ->
-                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionDown) {
-                            if (state.genres.isNotEmpty()) {
-                                runCatching { genreFocus.requestFocus(); true }.getOrElse { moveToFirstCard() }
-                            } else {
-                                moveToFirstCard()
-                            }
-                        } else {
-                            false
-                        }
-                    },
+                    modifier = chipDownFallback,
                     dotColor = Color(p.colorHex),
                     onClick = {
                         viewModel.updateCatalogFilter(
@@ -216,16 +195,7 @@ fun CatalogScreen(
                     FilterChipItem(
                         label = "Tous les genres",
                         selected = state.selectedGenreId == null,
-                        modifier = Modifier
-                            .focusRequester(genreFocus)
-                            .onPreviewKeyEvent { ev ->
-                                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                                when (ev.key) {
-                                    Key.DirectionDown -> moveToFirstCard()
-                                    Key.DirectionUp -> runCatching { providerFocus.requestFocus(); true }.getOrDefault(false)
-                                    else -> false
-                                }
-                            },
+                        modifier = chipDownFallback,
                         onClick = { viewModel.updateCatalogFilter(tab, genreId = null, updateGenre = true) }
                     )
                 }
@@ -233,14 +203,7 @@ fun CatalogScreen(
                     FilterChipItem(
                         label = g.name,
                         selected = state.selectedGenreId == g.id,
-                        modifier = Modifier.onPreviewKeyEvent { ev ->
-                            if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                            when (ev.key) {
-                                Key.DirectionDown -> moveToFirstCard()
-                                Key.DirectionUp -> runCatching { providerFocus.requestFocus(); true }.getOrDefault(false)
-                                else -> false
-                            }
-                        },
+                        modifier = chipDownFallback,
                         onClick = {
                             viewModel.updateCatalogFilter(
                                 tab,
@@ -290,21 +253,7 @@ fun CatalogScreen(
                         MediaPosterCard(
                             media = m,
                             width = null,
-                            modifier = Modifier
-                                .then(if (index == 0) Modifier.focusRequester(firstCardFocus) else Modifier)
-                                .onPreviewKeyEvent { ev ->
-                                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionUp) {
-                                        val info = gridState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
-                                        if (gridState.firstVisibleItemIndex == 0 && info != null && info.row == 0) {
-                                            val target = if (state.genres.isNotEmpty()) genreFocus else providerFocus
-                                            runCatching { target.requestFocus(); true }.getOrDefault(false)
-                                        } else {
-                                            false
-                                        }
-                                    } else {
-                                        false
-                                    }
-                                },
+                            modifier = if (index == 0) Modifier.focusRequester(firstCardFocus) else Modifier,
                             onClick = { viewModel.openDetail(mediaType, m.id) }
                         )
                     }

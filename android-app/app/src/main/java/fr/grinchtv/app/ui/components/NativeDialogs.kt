@@ -10,6 +10,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -106,6 +108,7 @@ import fr.grinchtv.app.data.TmdbMediaDetails
 import fr.grinchtv.app.data.TmdbPersonDetails
 import fr.grinchtv.app.data.UpcomingReleaseInfo
 import fr.grinchtv.app.data.WatchlistItem
+import fr.grinchtv.app.data.formatTimestampSeconds
 import fr.grinchtv.app.ui.MainViewModel
 import fr.grinchtv.app.ui.theme.GrinchColors
 import fr.grinchtv.app.ui.theme.isTvDevice
@@ -592,6 +595,7 @@ private fun SearchChannelCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MediaDetailModal(
     type: String,
@@ -602,9 +606,14 @@ fun MediaDetailModal(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val watchlist by viewModel.watchlist.collectAsState()
+    val history by viewModel.history.collectAsState()
     val watchedMap by viewModel.watchedEpisodes.collectAsState()
     val progressMap by viewModel.episodeProgress.collectAsState()
     val durationMap by viewModel.episodeDurations.collectAsState()
+    val progressSecMap by viewModel.episodeProgressSeconds.collectAsState()
+    val durationSecMap by viewModel.episodeDurationSeconds.collectAsState()
+    val movieProgressSecMap by viewModel.movieProgressSeconds.collectAsState()
+    val movieDurationSecMap by viewModel.movieDurationSeconds.collectAsState()
 
     var details by remember(type, id) { mutableStateOf<TmdbMediaDetails?>(null) }
     var loading by remember(type, id) { mutableStateOf(true) }
@@ -716,6 +725,8 @@ fun MediaDetailModal(
                     val epWatchedList = watchedMap[id].orEmpty()
                     val epProg = progressMap[id].orEmpty()
                     val epDur = durationMap[id].orEmpty()
+                    val epProgSec = progressSecMap[id].orEmpty()
+                    val epDurSec = durationSecMap[id].orEmpty()
 
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
@@ -841,10 +852,9 @@ fun MediaDetailModal(
 
                                         val rel = upcomingRelease
                                         if (rel != null) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
+                                            FlowRow(
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                modifier = Modifier.horizontalScroll(rememberScrollState())
+                                                verticalArrangement = Arrangement.spacedBy(6.dp)
                                             ) {
                                                 val bannerBg = if (rel.isUnavailable) Color(0xFFB91C1C) else Color(0xFF52D11B)
                                                 val bannerFg = if (rel.isUnavailable) Color.White else Color(0xFFE10600)
@@ -864,7 +874,7 @@ fun MediaDetailModal(
                                                         color = bannerFg,
                                                         fontWeight = FontWeight.ExtraBold,
                                                         fontSize = 11.5.sp,
-                                                        maxLines = 1
+                                                        maxLines = 2
                                                     )
                                                 }
                                                 if (rel.isUnavailable) {
@@ -917,8 +927,7 @@ fun MediaDetailModal(
                                                 modifier = Modifier
                                                     .background(qBg, RoundedCornerShape(6.dp))
                                                     .border(1.dp, qBorder, RoundedCornerShape(6.dp))
-                                                    .padding(horizontal = 10.dp, vertical = 5.dp)
-                                                    .horizontalScroll(rememberScrollState()),
+                                                    .padding(horizontal = 10.dp, vertical = 5.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                                             ) {
@@ -935,7 +944,7 @@ fun MediaDetailModal(
                                                     color = qDetailColor,
                                                     fontWeight = FontWeight.Medium,
                                                     fontSize = 11.sp,
-                                                    maxLines = 1
+                                                    maxLines = 2
                                                 )
                                             }
                                         }
@@ -944,19 +953,79 @@ fun MediaDetailModal(
                             }
                         }
 
-                        // Action Buttons + Overview
+                        // Action Buttons + Progress + Overview
                         item {
+                            val histEntry = history.firstOrNull { it.type == type && it.id == id }
+                            val movieProgSec = if (type == "movie") {
+                                movieProgressSecMap[id] ?: (histEntry?.let { it.progressSeconds ?: ((it.progressMinutes ?: 0) * 60) } ?: 0)
+                            } else 0
+                            val movieDurSec = if (type == "movie") {
+                                movieDurationSecMap[id]?.takeIf { it > 0 }
+                                    ?: histEntry?.let { it.durationSeconds ?: ((it.durationMinutes ?: 0) * 60) }?.takeIf { it > 0 }
+                                    ?: ((d.runtime ?: 0) * 60)
+                            } else 0
+                            val movieFinished = movieDurSec > 0 && movieProgSec >= (movieDurSec * 0.96f).toInt()
+                            val movieResumeSec = if (type == "movie" && movieProgSec > 5 && !movieFinished) movieProgSec else 0
+
+                            // Pick best episode for TV primary CTA
+                            val tvResumeInfo: Triple<Int, Int, Int>? = if (type == "tv") {
+                                val hSeason = histEntry?.season
+                                val hEp = histEntry?.episode
+                                if (hSeason != null && hEp != null) {
+                                    val hKey = "${hSeason}x${hEp}"
+                                    val hSec = epProgSec[hKey] ?: (histEntry.progressSeconds ?: ((histEntry.progressMinutes ?: 0) * 60))
+                                    val hDur = epDurSec[hKey] ?: histEntry.durationSeconds ?: ((epDur[hKey] ?: histEntry.durationMinutes ?: 0) * 60)
+                                    val hWatched = epWatchedList.contains(hKey)
+                                    val hDone = hDur > 0 && hSec >= (hDur * 0.96f).toInt()
+                                    if (!hWatched && hSec > 5 && !hDone) {
+                                        Triple(hSeason, hEp, hSec)
+                                    } else {
+                                        null
+                                    }
+                                } else {
+                                    null
+                                }
+                            } else null
+
+                            val fallbackEp = if (type == "tv") {
+                                episodes.firstOrNull { !epWatchedList.contains("${selectedSeason}x${it.episode_number}") }?.episode_number
+                                    ?: episodes.firstOrNull()?.episode_number
+                                    ?: 1
+                            } else 1
+                            val primarySeason = tvResumeInfo?.first ?: selectedSeason
+                            val primaryEpisode = tvResumeInfo?.second ?: fallbackEp
+                            val primaryEpKey = "${primarySeason}x${primaryEpisode}"
+                            val primaryEpWatched = type == "tv" && epWatchedList.contains(primaryEpKey)
+                            val primaryRawSec = if (type == "tv") {
+                                tvResumeInfo?.third ?: (epProgSec[primaryEpKey] ?: 0)
+                            } else {
+                                movieResumeSec
+                            }
+                            val primaryDurSec = if (type == "tv") {
+                                epDurSec[primaryEpKey] ?: ((epDur[primaryEpKey] ?: 0) * 60)
+                            } else {
+                                movieDurSec
+                            }
+                            val primaryDone = primaryDurSec > 0 && primaryRawSec >= (primaryDurSec * 0.96f).toInt()
+                            val primarySec = if (primaryEpWatched && primaryDone) 0 else primaryRawSec
+                            val primaryLabel = when {
+                                type == "movie" && movieResumeSec > 0 -> "Reprendre · ${formatTimestampSeconds(movieResumeSec)}"
+                                type == "movie" -> "Regarder"
+                                tvResumeInfo != null -> "Reprendre S${primarySeason} E${primaryEpisode} · ${formatTimestampSeconds(tvResumeInfo.third)}"
+                                !primaryEpWatched && primarySec > 5 -> "Reprendre S${primarySeason} E${primaryEpisode} · ${formatTimestampSeconds(primarySec)}"
+                                else -> "Regarder S${primarySeason} E${primaryEpisode}"
+                            }
+
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 20.dp, vertical = 8.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     // Play button (universal high-contrast focus halo + auto-focused when details open)
                                     Row(
@@ -973,8 +1042,12 @@ fun MediaDetailModal(
                                                             posterPath = d.poster_path,
                                                             backdropPath = d.backdrop_path,
                                                             releaseYear = d.releaseYear,
-                                                            season = selectedSeason,
-                                                            episode = 1,
+                                                            season = primarySeason,
+                                                            episode = primaryEpisode,
+                                                            progressMinutes = (primarySec / 60).takeIf { it > 0 },
+                                                            durationMinutes = (primaryDurSec / 60).takeIf { it > 0 },
+                                                            progressSeconds = if (primaryEpWatched && primaryDone) 0 else primarySec.takeIf { it > 0 },
+                                                            durationSeconds = primaryDurSec.takeIf { it > 0 },
                                                             isAnime = d.isAnime
                                                         )
                                                     )
@@ -987,10 +1060,11 @@ fun MediaDetailModal(
                                     ) {
                                         Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = GrinchColors.OnAccent, modifier = Modifier.size(20.dp))
                                         Text(
-                                            text = if (type == "tv") "Regarder S${selectedSeason} E1" else "Regarder",
+                                            text = primaryLabel,
                                             color = GrinchColors.OnAccent,
                                             fontWeight = FontWeight.Bold,
-                                            fontSize = 13.sp
+                                            fontSize = 13.sp,
+                                            maxLines = 1
                                         )
                                     }
 
@@ -1032,7 +1106,8 @@ fun MediaDetailModal(
                                             if (inWatchlist) "Dans Ma liste" else "Ma liste",
                                             color = GrinchColors.TextPrimary,
                                             fontWeight = FontWeight.SemiBold,
-                                            fontSize = 13.sp
+                                            fontSize = 13.sp,
+                                            maxLines = 1
                                         )
                                     }
 
@@ -1057,8 +1132,30 @@ fun MediaDetailModal(
                                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
                                             Icon(Icons.Rounded.Movie, contentDescription = null, tint = GrinchColors.TextPrimary, modifier = Modifier.size(18.dp))
-                                            Text("Bande-annonce", color = GrinchColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                            Text("Bande-annonce", color = GrinchColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1)
                                         }
+                                    }
+                                }
+
+                                if (type == "movie" && movieResumeSec > 0) {
+                                    val movieFrac = if (movieDurSec > 0) (movieResumeSec.toFloat() / movieDurSec.toFloat()).coerceIn(0.02f, 1f) else 0f
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth(if (movieFrac > 0f) 0.6f else 1f),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        if (movieFrac > 0f) {
+                                            LiveEpgProgressBar(progress = movieFrac, height = 4.dp)
+                                        }
+                                        Text(
+                                            text = if (movieDurSec > 0) {
+                                                "Arrêté à ${formatTimestampSeconds(movieResumeSec)} / ${formatTimestampSeconds(movieDurSec)}"
+                                            } else {
+                                                "Arrêté à ${formatTimestampSeconds(movieResumeSec)}"
+                                            },
+                                            color = GrinchColors.AccentBright,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
                                     }
                                 }
 
@@ -1157,9 +1254,16 @@ fun MediaDetailModal(
                                 items(episodes, key = { "${selectedSeason}x${it.episode_number}" }) { ep ->
                                     val epKey = "${selectedSeason}x${ep.episode_number}"
                                     val watched = epWatchedList.contains(epKey)
-                                    val minProg = epProg[epKey] ?: 0
-                                    val minDur = epDur[epKey] ?: ep.runtime ?: 0
-                                    val frac = if (minDur > 0 && minProg > 0) (minProg.toFloat() / minDur).coerceIn(0f, 1f) else 0f
+                                    val secProg = epProgSec[epKey] ?: ((epProg[epKey] ?: 0) * 60)
+                                    val secDur = epDurSec[epKey]?.takeIf { it > 0 }
+                                        ?: ((epDur[epKey] ?: ep.runtime ?: 0) * 60)
+                                    val isFinishedByPos = secDur > 0 && secProg >= (secDur * 0.96f).toInt()
+                                    val frac = when {
+                                        watched -> 1f
+                                        secDur > 0 && secProg > 0 -> (secProg.toFloat() / secDur.toFloat()).coerceIn(0.03f, 1f)
+                                        else -> 0f
+                                    }
+                                    val resumeSec = if (watched && isFinishedByPos) 0 else secProg
 
                                     Row(
                                         modifier = Modifier
@@ -1180,8 +1284,10 @@ fun MediaDetailModal(
                                                             releaseYear = d.releaseYear,
                                                             season = selectedSeason,
                                                             episode = ep.episode_number,
-                                                            progressMinutes = minProg.takeIf { it > 0 },
-                                                            durationMinutes = minDur.takeIf { it > 0 },
+                                                            progressMinutes = (resumeSec / 60).takeIf { it > 0 },
+                                                            durationMinutes = (secDur / 60).takeIf { it > 0 },
+                                                            progressSeconds = if (watched && isFinishedByPos) 0 else secProg.takeIf { it > 0 },
+                                                            durationSeconds = secDur.takeIf { it > 0 },
                                                             isAnime = d.isAnime
                                                         )
                                                     )
@@ -1235,7 +1341,31 @@ fun MediaDetailModal(
                                                     overflow = TextOverflow.Ellipsis
                                                 )
                                             }
-                                            if (ep.runtime != null && ep.runtime > 0) {
+                                            if (!watched && secProg > 0) {
+                                                if (secDur > 0) {
+                                                    LiveEpgProgressBar(
+                                                        progress = (secProg.toFloat() / secDur.toFloat()).coerceIn(0.03f, 1f),
+                                                        height = 3.dp
+                                                    )
+                                                }
+                                                Text(
+                                                    text = if (secDur > 0) {
+                                                        "Reprise à ${formatTimestampSeconds(secProg)} / ${formatTimestampSeconds(secDur)}"
+                                                    } else {
+                                                        "Arrêté à ${formatTimestampSeconds(secProg)}"
+                                                    },
+                                                    color = GrinchColors.AccentBright,
+                                                    fontSize = 10.5.sp,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            } else if (watched) {
+                                                Text(
+                                                    text = if (secDur > 0) "Vu · ${secDur / 60} min" else "Vu",
+                                                    color = GrinchColors.AccentBright,
+                                                    fontSize = 10.5.sp,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            } else if (ep.runtime != null && ep.runtime > 0) {
                                                 Text("${ep.runtime} min", color = GrinchColors.TextMuted, fontSize = 10.sp)
                                             }
                                         }

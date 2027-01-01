@@ -180,6 +180,8 @@ fun WatchlistScreen(
                                         season = entry.season ?: 1,
                                         episode = entry.episode ?: 1,
                                         progressMinutes = entry.progressMinutes,
+                                        progressSeconds = entry.progressSeconds,
+                                        durationSeconds = entry.durationSeconds,
                                         lang = entry.lang,
                                         isAnime = entry.isAnime == true
                                     )

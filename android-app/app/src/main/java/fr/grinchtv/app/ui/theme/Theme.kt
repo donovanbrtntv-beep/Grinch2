@@ -23,9 +23,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -148,7 +151,8 @@ fun isTvDevice(context: Context): Boolean {
 
 /**
  * Adds clean touch click + universal high-contrast D-pad focus halo (pure white outer ring + black inner contrast ring + subtle lift).
- * Visible on ANY poster or button color (red, green, blue, white, black) across Mobile, Tablet, Android TV, Google TV, and Fire Stick.
+ * Uses a constant modifier tree with drawWithContent (zero layout shift and zero focus-node teardown on recomposition)
+ * so D-pad navigation stays rock-solid across Mobile, Tablet, Android TV, Google TV, and Fire Stick.
  */
 @OptIn(ExperimentalFoundationApi::class)
 fun Modifier.tvFocusable(
@@ -174,31 +178,31 @@ fun Modifier.tvFocusable(
             scaleX = s
             scaleY = s
         }
-        .then(
+        .clip(shape)
+        .drawWithContent {
+            drawContent()
+            val outline = shape.createOutline(size, layoutDirection, this)
             if (showFocus) {
-                Modifier
-                    .border(
-                        width = focusedBorderWidth,
-                        color = focusedBorderColor,
-                        shape = shape
-                    )
-                    .padding(focusedBorderWidth)
-                    .border(
-                        width = 1.5.dp,
-                        color = Color.Black.copy(alpha = 0.92f),
-                        shape = shape
-                    )
-                    .clip(shape)
-            } else {
-                Modifier
-                    .clip(shape)
-                    .border(
-                        width = unfocusedBorderWidth,
-                        color = unfocusedBorderColor,
-                        shape = shape
-                    )
+                val outerPx = focusedBorderWidth.toPx()
+                val innerPx = 1.5.dp.toPx()
+                drawOutline(
+                    outline = outline,
+                    color = Color.Black.copy(alpha = 0.88f),
+                    style = Stroke(width = outerPx + innerPx * 2f)
+                )
+                drawOutline(
+                    outline = outline,
+                    color = focusedBorderColor,
+                    style = Stroke(width = outerPx)
+                )
+            } else if (unfocusedBorderColor.alpha > 0f && unfocusedBorderWidth > 0.dp) {
+                drawOutline(
+                    outline = outline,
+                    color = unfocusedBorderColor,
+                    style = Stroke(width = unfocusedBorderWidth.toPx())
+                )
             }
-        )
+        }
         .onFocusChanged {
             if (focused != it.isFocused) {
                 focused = it.isFocused

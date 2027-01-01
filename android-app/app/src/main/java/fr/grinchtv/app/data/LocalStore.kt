@@ -34,6 +34,18 @@ class LocalStore(context: Context) {
     fun loadEpisodeDurations(): Map<Int, Map<String, Int>> = readJson("episode_durations", emptyMap())
     fun saveEpisodeDurations(map: Map<Int, Map<String, Int>>) = writeJson("episode_durations", map)
 
+    fun loadEpisodeProgressSeconds(): Map<Int, Map<String, Int>> = readJson("episode_progress_sec", emptyMap())
+    fun saveEpisodeProgressSeconds(map: Map<Int, Map<String, Int>>) = writeJson("episode_progress_sec", map)
+
+    fun loadEpisodeDurationSeconds(): Map<Int, Map<String, Int>> = readJson("episode_durations_sec", emptyMap())
+    fun saveEpisodeDurationSeconds(map: Map<Int, Map<String, Int>>) = writeJson("episode_durations_sec", map)
+
+    fun loadMovieProgressSeconds(): Map<Int, Int> = readJson("movie_progress_sec", emptyMap())
+    fun saveMovieProgressSeconds(map: Map<Int, Int>) = writeJson("movie_progress_sec", map)
+
+    fun loadMovieDurationSeconds(): Map<Int, Int> = readJson("movie_durations_sec", emptyMap())
+    fun saveMovieDurationSeconds(map: Map<Int, Int>) = writeJson("movie_durations_sec", map)
+
     fun loadStreamConfig(): StreamConfig {
         val loaded = readJson("stream_config", StreamConfig())
         val fallbackKey = fr.grinchtv.app.BuildConfig.BLINKFLUX_API_KEY.trim().ifEmpty { DEFAULT_BLINKFLUX_API_KEY }
