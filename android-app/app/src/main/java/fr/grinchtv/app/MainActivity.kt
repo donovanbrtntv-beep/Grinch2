@@ -392,7 +392,10 @@ private fun GrinchTvNativeApp(
                 isWide = isWide,
                 showActionLabels = showActionLabels,
                 activeTabFocusRequester = topNavActiveFocus,
-                onMoveDown = { contentEntryFocus.safeRequestFocus() },
+                onMoveDown = {
+                    if (contentEntryFocus.safeRequestFocus()) true
+                    else viewModel.returnFromTopNavHandler?.invoke() ?: false
+                },
                 onSelectTab = { viewModel.selectTab(it) },
                 onOpenSearch = { viewModel.openSearch() },
                 onOpenSession = { viewModel.openSessionModal() },

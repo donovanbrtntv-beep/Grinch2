@@ -22,13 +22,17 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -48,12 +52,14 @@ import fr.grinchtv.app.ui.components.safeRequestFocus
 import fr.grinchtv.app.ui.components.tvSectionBoundary
 import fr.grinchtv.app.ui.theme.GrinchColors
 import fr.grinchtv.app.ui.theme.tvFocusable
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private val SORT_OPTIONS = listOf(
+    "recent_popular" to "Populaires récents",
     "popularity.desc" to "Populaires",
-    "vote_average.desc" to "Mieux notés",
-    "recent_popular" to "Plus récents"
+    "vote_average.desc" to "Mieux notés"
 )
 
 @Composable
@@ -133,25 +139,103 @@ fun CatalogScreen(
         }
     }
 
+    val coroutineScope = rememberCoroutineScope()
+    var rapidFocusJob by remember(tab) { mutableStateOf<Job?>(null) }
+    var lastFocusedCol by remember(tab) { mutableIntStateOf(0) }
+
+    fun focusHeaderNode(targetLazyIdx: Int, targetRequester: FocusRequester): Boolean {
+        if (targetRequester.safeRequestFocus()) {
+            rapidFocusJob?.cancel()
+            return true
+        }
+        rapidFocusJob?.cancel()
+        rapidFocusJob = coroutineScope.launch {
+            listState.scrollToItem(targetLazyIdx.coerceAtLeast(0))
+            withFrameNanos { }
+            if (!targetRequester.safeRequestFocus()) {
+                withFrameNanos { }
+                targetRequester.safeRequestFocus()
+            }
+        }
+        return true
+    }
+
+    fun focusRowCol(targetRow: Int, targetCol: Int): Boolean {
+        if (rows.isEmpty()) return false
+        val clampedRow = targetRow.coerceIn(0, rows.lastIndex)
+        val rowItems = rows[clampedRow]
+        if (rowItems.isEmpty()) return false
+        val clampedCol = targetCol.coerceIn(0, rowItems.lastIndex)
+        lastFocusedCol = clampedCol
+        val targetId = rowItems[clampedCol].id
+        val fr = requesterFor(targetId)
+        val lazyIdx = headerCount + clampedRow
+
+        if (clampedRow >= rows.lastIndex - 3 && !state.loadingMore && state.page < state.totalPages) {
+            viewModel.loadCatalog(tab, reset = false)
+        }
+
+        val isAttachedVisible = listState.layoutInfo.visibleItemsInfo.any { it.index == lazyIdx }
+        if (isAttachedVisible && fr.safeRequestFocus()) {
+            rapidFocusJob?.cancel()
+            return true
+        }
+
+        rapidFocusJob?.cancel()
+        rapidFocusJob = coroutineScope.launch {
+            listState.scrollToItem((lazyIdx - 1).coerceAtLeast(0))
+            withFrameNanos { }
+            if (!fr.safeRequestFocus()) {
+                withFrameNanos { }
+                fr.safeRequestFocus()
+            }
+        }
+        return true
+    }
+
     val downFromPlatforms: () -> Boolean = {
         when {
-            hasGenres -> genreFirstFocus.safeRequestFocus()
-            rows.isNotEmpty() -> requesterFor(rows[0][0].id).safeRequestFocus()
+            hasGenres -> focusHeaderNode(2, genreFirstFocus)
+            rows.isNotEmpty() -> focusRowCol(0, 0)
             state.error != null && state.items.isEmpty() -> retryFocus.safeRequestFocus()
-            else -> false
+            else -> true
         }
     }
 
     val downFromGenres: () -> Boolean = {
         when {
-            rows.isNotEmpty() -> requesterFor(rows[0][0].id).safeRequestFocus()
+            rows.isNotEmpty() -> focusRowCol(0, 0)
             state.error != null && state.items.isEmpty() -> retryFocus.safeRequestFocus()
-            else -> false
+            else -> true
         }
     }
 
     val upFromGridRow0: () -> Boolean = {
-        if (hasGenres) genreFirstFocus.safeRequestFocus() else platformFirstFocus.safeRequestFocus()
+        if (hasGenres) focusHeaderNode(2, genreFirstFocus) else focusHeaderNode(1, platformFirstFocus)
+    }
+
+    DisposableEffect(tab, rows, hasGenres, state.error, state.items.size) {
+        val handler: () -> Boolean = {
+            val firstVisibleGrid = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index >= headerCount }
+            when {
+                effectiveSortFirstFocus.safeRequestFocus() -> true
+                platformFirstFocus.safeRequestFocus() -> true
+                hasGenres && genreFirstFocus.safeRequestFocus() -> true
+                firstVisibleGrid != null && rows.isNotEmpty() -> {
+                    val rIdx = (firstVisibleGrid.index - headerCount).coerceIn(0, rows.lastIndex)
+                    focusRowCol(rIdx, lastFocusedCol)
+                }
+                rows.isNotEmpty() -> focusRowCol(0, lastFocusedCol)
+                state.error != null && state.items.isEmpty() -> retryFocus.safeRequestFocus()
+                else -> focusHeaderNode(0, effectiveSortFirstFocus)
+            }
+        }
+        viewModel.returnFromTopNavHandler = handler
+        onDispose {
+            if (viewModel.returnFromTopNavHandler === handler) {
+                viewModel.returnFromTopNavHandler = null
+            }
+        }
     }
 
     // Automatic infinite scroll: load next TMDB page when reaching the last ~3 visible items/rows
@@ -211,7 +295,8 @@ fun CatalogScreen(
                 Row(
                     modifier = Modifier.tvSectionBoundary(
                         onUp = { topNavFocusRequester.safeRequestFocus() },
-                        onDown = { platformFirstFocus.safeRequestFocus() }
+                        onDown = { focusHeaderNode(1, platformFirstFocus) },
+                        ignoreRepeatOnUp = true
                     ),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -233,7 +318,7 @@ fun CatalogScreen(
                 TvFlowChipGroup(
                     items = providerChips,
                     firstChipFocusRequester = platformFirstFocus,
-                    onUp = { effectiveSortFirstFocus.safeRequestFocus() },
+                    onUp = { focusHeaderNode(0, effectiveSortFirstFocus) },
                     onDown = downFromPlatforms
                 ) { _, p, fr ->
                     if (p == null) {
@@ -264,7 +349,7 @@ fun CatalogScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .tvSectionBoundary(
-                            onUp = { effectiveSortFirstFocus.safeRequestFocus() },
+                            onUp = { focusHeaderNode(0, effectiveSortFirstFocus) },
                             onDown = downFromPlatforms
                         )
                         .horizontalScroll(rememberScrollState())
@@ -302,7 +387,7 @@ fun CatalogScreen(
                     TvFlowChipGroup(
                         items = genreChips,
                         firstChipFocusRequester = genreFirstFocus,
-                        onUp = { platformFirstFocus.safeRequestFocus() },
+                        onUp = { focusHeaderNode(1, platformFirstFocus) },
                         onDown = downFromGenres
                     ) { _, g, fr ->
                         if (g == null) {
@@ -332,7 +417,7 @@ fun CatalogScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .tvSectionBoundary(
-                                onUp = { platformFirstFocus.safeRequestFocus() },
+                                onUp = { focusHeaderNode(1, platformFirstFocus) },
                                 onDown = downFromGenres
                             )
                             .horizontalScroll(rememberScrollState())
@@ -431,22 +516,20 @@ fun CatalogScreen(
                                     .weight(1f)
                                     .tvSectionBoundary(
                                         onUp = {
+                                            lastFocusedCol = c
                                             if (r > 0) {
-                                                val prevRow = rows[r - 1]
-                                                val target = prevRow[c.coerceAtMost(prevRow.lastIndex)]
-                                                requesterFor(target.id).safeRequestFocus()
+                                                focusRowCol(r - 1, c)
                                             } else {
                                                 upFromGridRow0()
                                             }
                                         },
                                         onDown = {
-                                            if (r >= rows.lastIndex - 2 && !state.loadingMore && state.page < state.totalPages) {
+                                            lastFocusedCol = c
+                                            if (r >= rows.lastIndex - 3 && !state.loadingMore && state.page < state.totalPages) {
                                                 viewModel.loadCatalog(tab, reset = false)
                                             }
                                             if (r < rows.lastIndex) {
-                                                val nextRow = rows[r + 1]
-                                                val target = nextRow[c.coerceAtMost(nextRow.lastIndex)]
-                                                requesterFor(target.id).safeRequestFocus()
+                                                focusRowCol(r + 1, c)
                                             } else {
                                                 // Keep focus pinned on the last row while infinite scroll appends more items
                                                 true
@@ -454,14 +537,18 @@ fun CatalogScreen(
                                         },
                                         onLeft = {
                                             if (c > 0) {
+                                                lastFocusedCol = c - 1
                                                 requesterFor(rowItems[c - 1].id).safeRequestFocus()
+                                                true
                                             } else {
                                                 true
                                             }
                                         },
                                         onRight = {
                                             if (c < rowItems.lastIndex) {
+                                                lastFocusedCol = c + 1
                                                 requesterFor(rowItems[c + 1].id).safeRequestFocus()
+                                                true
                                             } else {
                                                 true
                                             }

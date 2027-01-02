@@ -45,11 +45,15 @@ fun Modifier.tvSectionBoundary(
     onUp: (() -> Boolean)? = null,
     onDown: (() -> Boolean)? = null,
     onLeft: (() -> Boolean)? = null,
-    onRight: (() -> Boolean)? = null
+    onRight: (() -> Boolean)? = null,
+    ignoreRepeatOnUp: Boolean = false
 ): Modifier = onKeyEvent { event ->
     if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
     when (event.key) {
-        Key.DirectionUp -> onUp?.invoke() ?: false
+        Key.DirectionUp -> {
+            if (ignoreRepeatOnUp && event.nativeKeyEvent.repeatCount > 0) true
+            else onUp?.invoke() ?: false
+        }
         Key.DirectionDown -> onDown?.invoke() ?: false
         Key.DirectionLeft -> onLeft?.invoke() ?: false
         Key.DirectionRight -> onRight?.invoke() ?: false

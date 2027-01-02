@@ -13,9 +13,9 @@ interface CatalogViewProps {
 }
 
 const SORT_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: 'recent_popular', label: 'Populaires récents' },
   { value: 'popularity.desc', label: 'Populaires' },
   { value: 'vote_average.desc', label: 'Mieux notés' },
-  { value: 'recent_popular', label: 'Plus récents populaires' },
 ];
 
 export function CatalogView({
@@ -28,7 +28,7 @@ export function CatalogView({
   const [genres, setGenres] = useState<TmdbGenre[]>([]);
   const [selectedGenre, setSelectedGenre] = useState<number | null>(null);
   const [selectedProvider, setSelectedProvider] = useState<number | null>(null);
-  const [sortBy, setSortBy] = useState('popularity.desc');
+  const [sortBy, setSortBy] = useState('recent_popular');
   const [items, setItems] = useState<TmdbMedia[]>([]);
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
@@ -39,7 +39,7 @@ export function CatalogView({
   useEffect(() => {
     setSelectedGenre(null);
     setSelectedProvider(null);
-    setSortBy('popularity.desc');
+    setSortBy('recent_popular');
     setPage(1);
     let cancelled = false;
     fetchGenres(type)

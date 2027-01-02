@@ -64,7 +64,7 @@ data class CatalogState(
     val loading: Boolean = false,
     val loadingMore: Boolean = false,
     val error: String? = null,
-    val sortBy: String = "popularity.desc",
+    val sortBy: String = "recent_popular",
     val selectedProviderId: Int? = null,
     val selectedGenreId: Int? = null
 )
@@ -83,6 +83,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var isCinemaOverlayVisible: Boolean = true
     @Volatile
     var isCinemaNativeMode: Boolean = false
+    @Volatile
+    var returnFromTopNavHandler: (() -> Boolean)? = null
     var onCheckUpdateRequested: (() -> Unit)? = null
     var onDismissReleaseNotesRequested: (() -> Unit)? = null
 

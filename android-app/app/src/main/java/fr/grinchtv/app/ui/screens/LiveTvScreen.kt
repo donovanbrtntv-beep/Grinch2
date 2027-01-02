@@ -31,13 +31,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,7 +67,9 @@ import fr.grinchtv.app.ui.components.tvSectionBoundary
 import fr.grinchtv.app.ui.theme.GrinchColors
 import fr.grinchtv.app.ui.theme.isTvDevice
 import fr.grinchtv.app.ui.theme.tvFocusable
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.Calendar
 
 @Composable
@@ -150,8 +156,80 @@ fun LiveTvScreen(
     // Single infinite page: ALL channels rendered lazily in one smooth vertical list (no pagination!)
     val rows = remember(filtered, cols) { filtered.chunked(cols) }
 
+    val coroutineScope = rememberCoroutineScope()
+    var rapidFocusJob by remember(tonightMode) { mutableStateOf<Job?>(null) }
+    var lastFocusedCol by remember(tonightMode) { mutableIntStateOf(0) }
+
+    fun focusHeaderNode(targetLazyIdx: Int, targetRequester: FocusRequester): Boolean {
+        if (targetRequester.safeRequestFocus()) {
+            rapidFocusJob?.cancel()
+            return true
+        }
+        rapidFocusJob?.cancel()
+        rapidFocusJob = coroutineScope.launch {
+            listState.scrollToItem(targetLazyIdx.coerceAtLeast(0))
+            withFrameNanos { }
+            if (!targetRequester.safeRequestFocus()) {
+                withFrameNanos { }
+                targetRequester.safeRequestFocus()
+            }
+        }
+        return true
+    }
+
+    fun focusRowCol(targetRow: Int, targetCol: Int): Boolean {
+        if (rows.isEmpty()) return false
+        val clampedRow = targetRow.coerceIn(0, rows.lastIndex)
+        val rowItems = rows[clampedRow]
+        if (rowItems.isEmpty()) return false
+        val clampedCol = targetCol.coerceIn(0, rowItems.lastIndex)
+        lastFocusedCol = clampedCol
+        val targetId = rowItems[clampedCol].id
+        val fr = requesterFor(targetId)
+        val lazyIdx = headerCount + clampedRow
+
+        val isAttachedVisible = listState.layoutInfo.visibleItemsInfo.any { it.index == lazyIdx }
+        if (isAttachedVisible && fr.safeRequestFocus()) {
+            rapidFocusJob?.cancel()
+            return true
+        }
+
+        rapidFocusJob?.cancel()
+        rapidFocusJob = coroutineScope.launch {
+            listState.scrollToItem((lazyIdx - 1).coerceAtLeast(0))
+            withFrameNanos { }
+            if (!fr.safeRequestFocus()) {
+                withFrameNanos { }
+                fr.safeRequestFocus()
+            }
+        }
+        return true
+    }
+
     val downFromCategories: () -> Boolean = {
-        if (rows.isNotEmpty()) requesterFor(rows[0][0].id).safeRequestFocus() else false
+        if (rows.isNotEmpty()) focusRowCol(0, 0) else true
+    }
+
+    DisposableEffect(tonightMode, rows) {
+        val handler: () -> Boolean = {
+            val firstVisibleGrid = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index >= headerCount }
+            when {
+                effectiveSearchFocus.safeRequestFocus() -> true
+                categoryFirstFocus.safeRequestFocus() -> true
+                firstVisibleGrid != null && rows.isNotEmpty() -> {
+                    val rIdx = (firstVisibleGrid.index - headerCount).coerceIn(0, rows.lastIndex)
+                    focusRowCol(rIdx, lastFocusedCol)
+                }
+                rows.isNotEmpty() -> focusRowCol(0, lastFocusedCol)
+                else -> focusHeaderNode(1, effectiveSearchFocus)
+            }
+        }
+        viewModel.returnFromTopNavHandler = handler
+        onDispose {
+            if (viewModel.returnFromTopNavHandler === handler) {
+                viewModel.returnFromTopNavHandler = null
+            }
+        }
     }
 
     // When returning from LiveTvPlayerScreen (e.g. from M6), scroll to M6's row & restore D-pad highlight onto M6
@@ -237,7 +315,8 @@ fun LiveTvScreen(
                     modifier = Modifier
                         .tvSectionBoundary(
                             onUp = { topNavFocusRequester.safeRequestFocus() },
-                            onDown = { effectiveSearchFocus.safeRequestFocus() }
+                            onDown = { focusHeaderNode(1, effectiveSearchFocus) },
+                            ignoreRepeatOnUp = true
                         )
                         .tvFocusable(shape = RoundedCornerShape(8.dp), unfocusedBorderColor = GrinchColors.Border, onClick = {
                             viewModel.loadChannels()
@@ -258,7 +337,8 @@ fun LiveTvScreen(
                     .fillMaxWidth()
                     .tvSectionBoundary(
                         onUp = { topNavFocusRequester.safeRequestFocus() },
-                        onDown = { categoryFirstFocus.safeRequestFocus() }
+                        onDown = { focusHeaderNode(2, categoryFirstFocus) },
+                        ignoreRepeatOnUp = true
                     )
             ) {
                 NativeInputField(
@@ -277,7 +357,7 @@ fun LiveTvScreen(
                 TvFlowChipGroup(
                     items = categories,
                     firstChipFocusRequester = categoryFirstFocus,
-                    onUp = { effectiveSearchFocus.safeRequestFocus() },
+                    onUp = { focusHeaderNode(1, effectiveSearchFocus) },
                     onDown = downFromCategories
                 ) { _, cat, fr ->
                     FilterChipItem(
@@ -292,7 +372,7 @@ fun LiveTvScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .tvSectionBoundary(
-                            onUp = { effectiveSearchFocus.safeRequestFocus() },
+                            onUp = { focusHeaderNode(1, effectiveSearchFocus) },
                             onDown = downFromCategories
                         )
                         .horizontalScroll(rememberScrollState())
@@ -364,28 +444,38 @@ fun LiveTvScreen(
                                 .weight(1f)
                                 .tvSectionBoundary(
                                     onUp = {
+                                        lastFocusedCol = c
                                         if (r > 0) {
-                                            val prevRow = rows[r - 1]
-                                            val target = prevRow[c.coerceAtMost(prevRow.lastIndex)]
-                                            requesterFor(target.id).safeRequestFocus()
+                                            focusRowCol(r - 1, c)
                                         } else {
-                                            categoryFirstFocus.safeRequestFocus()
+                                            focusHeaderNode(2, categoryFirstFocus)
                                         }
                                     },
                                     onDown = {
+                                        lastFocusedCol = c
                                         if (r < rows.lastIndex) {
-                                            val nextRow = rows[r + 1]
-                                            val target = nextRow[c.coerceAtMost(nextRow.lastIndex)]
-                                            requesterFor(target.id).safeRequestFocus()
+                                            focusRowCol(r + 1, c)
                                         } else {
                                             true
                                         }
                                     },
                                     onLeft = {
-                                        if (c > 0) requesterFor(rowItems[c - 1].id).safeRequestFocus() else true
+                                        if (c > 0) {
+                                            lastFocusedCol = c - 1
+                                            requesterFor(rowItems[c - 1].id).safeRequestFocus()
+                                            true
+                                        } else {
+                                            true
+                                        }
                                     },
                                     onRight = {
-                                        if (c < rowItems.lastIndex) requesterFor(rowItems[c + 1].id).safeRequestFocus() else true
+                                        if (c < rowItems.lastIndex) {
+                                            lastFocusedCol = c + 1
+                                            requesterFor(rowItems[c + 1].id).safeRequestFocus()
+                                            true
+                                        } else {
+                                            true
+                                        }
                                     }
                                 )
                         ) {

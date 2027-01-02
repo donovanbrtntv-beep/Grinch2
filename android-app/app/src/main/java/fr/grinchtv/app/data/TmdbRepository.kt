@@ -116,11 +116,11 @@ class TmdbRepository {
         genreId: Int? = null,
         providerId: Int? = null,
         animeOnly: Boolean = false,
-        sortBy: String = "popularity.desc"
+        sortBy: String = "recent_popular"
     ): TmdbListResponse {
         val isRecent = sortBy == "recent_popular" || sortBy == "recent"
         val dateSort = if (type == "tv") "first_air_date.desc" else "primary_release_date.desc"
-        val today = todayIso()
+        val today = todayFranceIso()
 
         val q = mutableMapOf(
             "page" to page.toString(),
@@ -131,9 +131,9 @@ class TmdbRepository {
             if (type == "movie") q["primary_release_date.lte"] = today
             else q["first_air_date.lte"] = today
             q["vote_count.gte"] = when {
-                type == "movie" -> "50"
-                animeOnly -> "20"
-                else -> "30"
+                type == "movie" -> "15"
+                animeOnly -> "5"
+                else -> "10"
             }
         } else if (sortBy == "vote_average.desc") {
             q["vote_count.gte"] = when {
@@ -157,12 +157,21 @@ class TmdbRepository {
 
         val raw = get("discover/$type", q)
         val parsed = json.decodeFromString<TmdbListResponse>(raw)
-        val filtered = parsed.results.filter {
+        val base = parsed.results.filter {
             if (!isRecent) true else {
-                val d = if (type == "tv") it.first_air_date else it.release_date
+                val d = (if (type == "tv") it.first_air_date else it.release_date)?.take(10)
                 !d.isNullOrBlank() && d <= today
             }
         }.map { it.copy(media_type = type) }
+        val filtered = if (isRecent) {
+            base.sortedWith(
+                compareByDescending<TmdbMedia> {
+                    (if (type == "tv") it.first_air_date else it.release_date)?.take(10).orEmpty()
+                }.thenByDescending { it.popularity }
+            )
+        } else {
+            base
+        }
         return parsed.copy(results = filtered)
     }
 

@@ -475,11 +475,20 @@ export async function fetchGenres(type: MediaType): Promise<TmdbGenre[]> {
 }
 
 function getTodayIsoDate(): string {
-  const d = new Date();
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Europe/Paris',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+  } catch {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
 }
 
 export const STREAMING_PROVIDERS: Array<{ id: number; name: string; color: string }> = [
@@ -525,7 +534,7 @@ export async function discoverMedia(params: {
   }
 
   if (isRecentPopular) {
-    query['vote_count.gte'] = params.type === 'movie' ? 50 : params.animeOnly ? 20 : 30;
+    query['vote_count.gte'] = params.type === 'movie' ? 15 : params.animeOnly ? 5 : 10;
   } else if (params.sortBy === 'vote_average.desc') {
     query['vote_count.gte'] = params.type === 'movie' ? 250 : params.animeOnly ? 80 : 120;
   }
@@ -550,10 +559,19 @@ export async function discoverMedia(params: {
   const mapped = data.results
     .filter((item) => {
       if (!isRecent) return true;
-      const d = params.type === 'tv' ? item.first_air_date : item.release_date;
+      const d = (params.type === 'tv' ? item.first_air_date : item.release_date)?.slice(0, 10);
       return Boolean(d && d <= today);
     })
     .map((item) => ({ ...item, media_type: params.type }));
+
+  if (isRecent) {
+    mapped.sort((a, b) => {
+      const da = (params.type === 'tv' ? a.first_air_date : a.release_date)?.slice(0, 10) || '';
+      const db = (params.type === 'tv' ? b.first_air_date : b.release_date)?.slice(0, 10) || '';
+      if (da !== db) return db.localeCompare(da);
+      return (b.popularity || 0) - (a.popularity || 0);
+    });
+  }
 
   return {
     ...data,
