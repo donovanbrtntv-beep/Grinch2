@@ -359,6 +359,10 @@ class IptvRepository(private val context: Context) {
             }
             if (line.startsWith("#")) continue
             val cleanUrl = line.substringBefore('|').trim()
+            val lowerUrl = cleanUrl.lowercase(java.util.Locale.US)
+            if (lowerUrl.contains("edge02.cdn.omxx.net")) {
+                continue
+            }
             if (cleanUrl.startsWith("https://", true) || cleanUrl.startsWith("http://", true)) {
                 val idx = out.size + 1
                 val name = pendingName.ifEmpty { "Chaîne $idx" }

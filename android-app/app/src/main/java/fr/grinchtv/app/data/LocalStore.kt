@@ -75,8 +75,8 @@ class LocalStore(context: Context) {
     // Stream health management (identical semantics to web streamHealth.ts)
     private fun getHealthMap(): MutableMap<String, StreamHealthEntry> {
         healthCache?.let { return it }
-        if (!prefs.getBoolean("health_reset_v3", false)) {
-            prefs.edit().remove("stream_health").putBoolean("health_reset_v3", true).apply()
+        if (!prefs.getBoolean("health_reset_v4", false)) {
+            prefs.edit().remove("stream_health").putBoolean("health_reset_v4", true).apply()
             val empty = mutableMapOf<String, StreamHealthEntry>()
             healthCache = empty
             return empty

@@ -775,14 +775,14 @@ fun CinemaPlayerScreen(
                     } else {
                         activeStream = null
                         extractingActive = false
-                        statusText = "Flux indisponible ($errCode) sur ${activeSource.label} — changez dans Flux"
+                        statusText = "Flux indisponible sur ${activeSource.label} — changez dans Flux"
                         showFlash("Flux indisponible")
                         overlayVisible = true
                     }
                 } else {
                     activeStream = null
                     extractingActive = false
-                    statusText = "Flux indisponible ($errCode) sur ${activeSource.label} — changez dans Flux"
+                    statusText = "Flux indisponible sur ${activeSource.label} — changez dans Flux"
                     showFlash("Flux indisponible")
                     overlayVisible = true
                 }

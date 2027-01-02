@@ -74,6 +74,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
@@ -81,6 +82,7 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -149,7 +151,7 @@ fun LiveTvPlayerScreen(
     // Snapshot stream list per channel session so health demotions NEVER reorder and skip the next stream during failover!
     val sortedStreams = remember(channel.id) { viewModel.getSortedStreams(channel) }
     var streamIndex by remember(channel.id) { mutableIntStateOf(0) }
-    var usePlatformHttp by remember(channel.id, streamIndex) { mutableStateOf(true) }
+    var usePlatformHttp by remember(channel.id, streamIndex) { mutableStateOf(false) }
     var useProxyFallback by remember(channel.id, streamIndex) { mutableStateOf(false) }
     var isBuffering by remember(channel.id, streamIndex) { mutableStateOf(true) }
     var isPlaying by remember { mutableStateOf(true) }
@@ -189,34 +191,36 @@ fun LiveTvPlayerScreen(
     val fallbackLogoUrl = remember(channel.id, epgGuide) { viewModel.getChannelFallbackLogo(channel) }
 
     fun advanceToNextStream(reason: String, kind: StreamFailureKind) {
-        // Retry once with Android platform HTTP stack on immediate HTTP/TLS errors before failing over
-        if (kind == StreamFailureKind.HTTP_HARD &&
-            !usePlatformHttp &&
+        // Step 1: try OkHttp+DoH (IPv4-first) first; on failure, retry direct with Android platform HTTP stack
+        if (!usePlatformHttp &&
             !useProxyFallback &&
-            !activeStream.url.startsWith("http://127.0.0.1")
+            !activeStream.url.startsWith("http://127.0.0.1") &&
+            (kind == StreamFailureKind.HTTP_HARD || kind == StreamFailureKind.HTTP_BLOCKED || kind == StreamFailureKind.TIMEOUT)
         ) {
-            failoverMessage = "$reason · essai moteur HTTP Android…"
+            failoverMessage = "Essai moteur HTTP Android…"
             usePlatformHttp = true
             return
         }
-        viewModel.recordStreamFailure(activeStream.url, kind)
+        // Step 2: try local proxy relay (rewrites HLS manifest cleanly & forces APPLICATION_M3U8)
         val canTryProxy = !useProxyFallback &&
             !activeStream.url.startsWith("http://127.0.0.1") &&
             viewModel.localServerBaseUrl.isNotBlank() &&
-            (kind == StreamFailureKind.HTTP_HARD || kind == StreamFailureKind.TIMEOUT)
+            (kind == StreamFailureKind.HTTP_HARD || kind == StreamFailureKind.HTTP_BLOCKED || kind == StreamFailureKind.TIMEOUT)
         if (canTryProxy) {
             failoverMessage = if (kind == StreamFailureKind.TIMEOUT) {
                 "Flux lent · essai via relais…"
             } else {
-                "Connexion directe impossible · essai via relais…"
+                "Essai via relais…"
             }
             usePlatformHttp = false
             useProxyFallback = true
             return
         }
+        // Only record a stream failure AFTER all 3 engines (OkHttp, DefaultHttp, proxy) failed
+        viewModel.recordStreamFailure(activeStream.url, kind)
         if (streamIndex + 1 < sortedStreams.size) {
             val nextIdx = streamIndex + 1
-            failoverMessage = "$reason · passage au flux ${nextIdx + 1}/${sortedStreams.size}…"
+            failoverMessage = "Passage au flux ${nextIdx + 1}/${sortedStreams.size}…"
             streamError = null
             isBuffering = true
             usePlatformHttp = false
@@ -225,7 +229,7 @@ fun LiveTvPlayerScreen(
         } else {
             failoverMessage = null
             isBuffering = false
-            streamError = "Tous les flux de cette chaîne sont indisponibles ($reason)."
+            streamError = "Tous les flux de cette chaîne sont indisponibles pour le moment."
         }
     }
 
@@ -328,21 +332,18 @@ fun LiveTvPlayerScreen(
         interactionTick++
     }
 
-    fun loadCurrentSource(url: String) {
+    fun loadCurrentSource(url: String, originalUrl: String) {
         isBuffering = true
         streamError = null
         try {
             val ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
             val uri = Uri.parse(url)
-            val host = uri.host ?: "iptv-org.github.io"
             val reqProps = mapOf(
                 "Accept" to "*/*",
-                "User-Agent" to ua,
-                "Referer" to "https://$host/",
-                "Origin" to "https://$host"
+                "User-Agent" to ua
             )
-            // Match Desktop EXE / server.ts IPTV headers, with Android DefaultHttpDataSource fallback on retry
-            val dsFactory: androidx.media3.datasource.HttpDataSource.Factory = if (usePlatformHttp) {
+            // Primary: OkHttpDataSource + GrinchDohDns (IPv4-first & modern TLS); fallback: Android DefaultHttpDataSource
+            val dsFactory: HttpDataSource.Factory = if (usePlatformHttp) {
                 DefaultHttpDataSource.Factory()
                     .setUserAgent(ua)
                     .setAllowCrossProtocolRedirects(true)
@@ -354,14 +355,24 @@ fun LiveTvPlayerScreen(
                     .setUserAgent(ua)
                     .setDefaultRequestProperties(reqProps)
             }
-            val item = MediaItem.fromUri(uri)
+            // Detect HLS from the ORIGINAL stream URL too, because local proxy URLs have path /api/iptv/stream
+            val origLower = originalUrl.lowercase(java.util.Locale.US)
             val pathLower = (uri.path ?: url).lowercase(java.util.Locale.US)
-            val mediaSource = if (pathLower.contains(".m3u8")) {
+            val isLikelyHls = origLower.contains(".m3u8") ||
+                origLower.contains("m3u") ||
+                pathLower.contains(".m3u8") ||
+                !origLower.contains(Regex("\\.(mp4|webm|mkv|avi|mov)(\\?|$)"))
+            val itemBuilder = MediaItem.Builder().setUri(uri)
+            if (isLikelyHls) {
+                itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+            }
+            val item = itemBuilder.build()
+            val mediaSource = if (isLikelyHls) {
                 HlsMediaSource.Factory(dsFactory)
-                    .setAllowChunklessPreparation(false)
+                    .setAllowChunklessPreparation(true)
                     .createMediaSource(item)
             } else {
-                // Auto-detect HLS, MPEG-TS, MP4, MKV & redirects
+                // Auto-detect MPEG-TS, MP4, MKV & redirects
                 DefaultMediaSourceFactory(dsFactory).createMediaSource(item)
             }
             exoPlayer.setMediaSource(mediaSource)
@@ -370,7 +381,7 @@ fun LiveTvPlayerScreen(
         } catch (t: Throwable) {
             isBuffering = false
             val errMsg = t.message?.take(60)?.ifBlank { t.javaClass.simpleName } ?: t.javaClass.simpleName
-            advanceToNextStream("Flux ${streamIndex + 1} ($errMsg)", StreamFailureKind.HTTP_HARD)
+            advanceToNextStream("Flux ${streamIndex + 1} ($errMsg)", StreamFailureKind.FATAL)
         }
     }
 
@@ -429,6 +440,7 @@ fun LiveTvPlayerScreen(
                     Player.STATE_READY -> {
                         isBuffering = false
                         streamError = null
+                        failoverMessage = null
                         viewModel.recordStreamHealthy(activeStream.url)
                     }
                     Player.STATE_ENDED -> {
@@ -477,14 +489,26 @@ fun LiveTvPlayerScreen(
 
             override fun onPlayerError(error: PlaybackException) {
                 isBuffering = false
-                val causeMsg = error.cause?.message?.take(55)?.trim().takeIf { !it.isNullOrEmpty() }
-                val label = if (causeMsg != null) "${error.errorCodeName}: $causeMsg" else error.errorCodeName
-                advanceToNextStream("Flux ${streamIndex + 1} ($label)", StreamFailureKind.HTTP_HARD)
+                val cause = error.cause
+                val kind = when {
+                    cause is HttpDataSource.InvalidResponseCodeException -> when {
+                        cause.responseCode == 404 || cause.responseCode == 410 -> StreamFailureKind.HTTP_HARD
+                        cause.responseCode == 429 -> StreamFailureKind.TIMEOUT
+                        cause.responseCode == 401 || cause.responseCode == 403 || cause.responseCode >= 500 -> StreamFailureKind.HTTP_BLOCKED
+                        else -> StreamFailureKind.HTTP_BLOCKED
+                    }
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+                        cause is java.net.SocketTimeoutException -> StreamFailureKind.TIMEOUT
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                        cause is HttpDataSource.HttpDataSourceException -> StreamFailureKind.HTTP_BLOCKED
+                    else -> StreamFailureKind.FATAL
+                }
+                advanceToNextStream("Flux ${streamIndex + 1} indisponible", kind)
             }
         }
         exoPlayer.addListener(listener)
         val targetUrl = if (useProxyFallback) viewModel.buildProxiedIptvUrl(activeStream.url) else activeStream.url
-        loadCurrentSource(targetUrl)
+        loadCurrentSource(targetUrl, activeStream.url)
 
         onDispose {
             exoPlayer.removeListener(listener)
@@ -600,7 +624,7 @@ fun LiveTvPlayerScreen(
                         .tvFocusable(shape = RoundedCornerShape(8.dp), onClick = {
                             viewModel.clearChannelHealth(channel.allStreams.map { it.url })
                             streamIndex = 0
-                            usePlatformHttp = true
+                            usePlatformHttp = false
                             useProxyFallback = false
                             failoverMessage = null
                             streamError = null
@@ -915,6 +939,7 @@ fun LiveTvPlayerScreen(
                                             failoverMessage = null
                                             streamError = null
                                             isBuffering = true
+                                            usePlatformHttp = false
                                             useProxyFallback = false
                                             streamIndex = idx
                                             retryToken++
