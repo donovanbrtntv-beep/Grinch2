@@ -5,6 +5,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -12,23 +13,21 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,7 +48,7 @@ import fr.grinchtv.app.ui.components.safeRequestFocus
 import fr.grinchtv.app.ui.components.tvSectionBoundary
 import fr.grinchtv.app.ui.theme.GrinchColors
 import fr.grinchtv.app.ui.theme.tvFocusable
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 
 private val SORT_OPTIONS = listOf(
     "popularity.desc" to "Populaires",
@@ -71,12 +70,11 @@ fun CatalogScreen(
         else -> viewModel.animesCatalog
     }
     val state by stateFlow.collectAsState()
-    val scrollState = rememberScrollState()
-    val scope = rememberCoroutineScope()
-    var localPage by remember(tab) { mutableIntStateOf(0) }
+    val restoreMediaKey by viewModel.restoreMediaFocusKey.collectAsState()
+    val listState = rememberLazyListState()
 
     val cols = if (isWide) 6 else 3
-    val pageSize = if (isWide) 30 else 18
+    val mediaType = if (tab == AppTab.MOVIES) "movie" else "tv"
 
     LaunchedEffect(tab) {
         if (state.items.isEmpty() && !state.loading) {
@@ -84,12 +82,16 @@ fun CatalogScreen(
         }
     }
 
-    LaunchedEffect(tab, state.sortBy, state.selectedProviderId, state.selectedGenreId) {
-        localPage = 0
-        scrollState.scrollTo(0)
+    // Only scroll back to top when the user actually changes a filter/sort (never on modal dismiss!)
+    val filterKey = Triple(state.sortBy, state.selectedProviderId, state.selectedGenreId)
+    var lastFilterKey by remember(tab) { mutableStateOf(filterKey) }
+    LaunchedEffect(filterKey) {
+        if (lastFilterKey != filterKey) {
+            lastFilterKey = filterKey
+            listState.scrollToItem(0)
+        }
     }
 
-    val mediaType = if (tab == AppTab.MOVIES) "movie" else "tv"
     val heading = when (tab) {
         AppTab.MOVIES -> "Films"
         AppTab.SERIES -> "Séries"
@@ -101,26 +103,22 @@ fun CatalogScreen(
         else -> "Séries d'animation japonaises en VF & VOSTFR."
     }
 
-    val totalLoadedPages = if (state.items.isEmpty()) 1 else ((state.items.size - 1) / pageSize) + 1
-    val safePage = localPage.coerceIn(0, (totalLoadedPages - 1).coerceAtLeast(0))
-    val pageItems = state.items.drop(safePage * pageSize).take(pageSize)
-    val canGoNext = (safePage + 1) < totalLoadedPages || state.page < state.totalPages
-    val rows = remember(pageItems, cols) { pageItems.chunked(cols) }
-    val showPagination = safePage > 0 || canGoNext
+    val rows = remember(state.items, cols) { state.items.chunked(cols) }
+    val hasGenres = state.genres.isNotEmpty()
+    // Header items count before the first poster row in LazyColumn:
+    // header + platforms + (genres if present)
+    val headerCount = if (hasGenres) 3 else 2
 
     val sortFirstFocus = remember { FocusRequester() }
     val effectiveSortFirstFocus = entryFocusRequester ?: sortFirstFocus
     val platformFirstFocus = remember { FocusRequester() }
     val genreFirstFocus = remember { FocusRequester() }
     val retryFocus = remember { FocusRequester() }
-    val prevPageFocus = remember { FocusRequester() }
-    val nextPageFocus = remember { FocusRequester() }
 
-    val gridRequesters = remember(tab, safePage, rows.size, cols) {
-        List(rows.size) { r ->
-            List(rows[r].size) { FocusRequester() }
-        }
-    }
+    // Stable per-item FocusRequesters so infinite scroll appends NEVER destroy existing focus targets
+    val cellRequesters = remember(tab, cols) { mutableMapOf<String, FocusRequester>() }
+    fun requesterFor(id: Int): FocusRequester =
+        cellRequesters.getOrPut("$mediaType:$id") { FocusRequester() }
 
     val providerChips: List<StreamingProvider?> = remember {
         buildList {
@@ -137,8 +135,8 @@ fun CatalogScreen(
 
     val downFromPlatforms: () -> Boolean = {
         when {
-            state.genres.isNotEmpty() -> genreFirstFocus.safeRequestFocus()
-            rows.isNotEmpty() -> gridRequesters[0][0].safeRequestFocus()
+            hasGenres -> genreFirstFocus.safeRequestFocus()
+            rows.isNotEmpty() -> requesterFor(rows[0][0].id).safeRequestFocus()
             state.error != null && state.items.isEmpty() -> retryFocus.safeRequestFocus()
             else -> false
         }
@@ -146,165 +144,116 @@ fun CatalogScreen(
 
     val downFromGenres: () -> Boolean = {
         when {
-            rows.isNotEmpty() -> gridRequesters[0][0].safeRequestFocus()
+            rows.isNotEmpty() -> requesterFor(rows[0][0].id).safeRequestFocus()
             state.error != null && state.items.isEmpty() -> retryFocus.safeRequestFocus()
             else -> false
         }
     }
 
     val upFromGridRow0: () -> Boolean = {
-        if (state.genres.isNotEmpty()) {
-            genreFirstFocus.safeRequestFocus()
-        } else {
-            platformFirstFocus.safeRequestFocus()
+        if (hasGenres) genreFirstFocus.safeRequestFocus() else platformFirstFocus.safeRequestFocus()
+    }
+
+    // Automatic infinite scroll: load next TMDB page when reaching the last ~3 visible items/rows
+    val shouldLoadMore by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            val totalItems = info.totalItemsCount
+            totalItems > headerCount && lastVisible >= totalItems - 3
+        }
+    }
+    LaunchedEffect(shouldLoadMore, state.items.size, state.loading, state.loadingMore, state.page, state.totalPages) {
+        if (shouldLoadMore && !state.loading && !state.loadingMore && state.items.isNotEmpty() && state.page < state.totalPages) {
+            viewModel.loadCatalog(tab, reset = false)
         }
     }
 
-    val downFromLastRow: () -> Boolean = {
-        when {
-            showPagination && canGoNext -> nextPageFocus.safeRequestFocus()
-            showPagination && safePage > 0 -> prevPageFocus.safeRequestFocus()
-            else -> false
+    // Restore D-pad focus & scroll directly onto the exact film/series/anime card after closing its detail sheet
+    LaunchedEffect(restoreMediaKey, state.items.size) {
+        val targetKey = restoreMediaKey ?: return@LaunchedEffect
+        if (!targetKey.startsWith("$mediaType:")) return@LaunchedEffect
+        val targetId = targetKey.substringAfter(':').toIntOrNull() ?: return@LaunchedEffect
+        val itemIdx = state.items.indexOfFirst { it.id == targetId }
+        if (itemIdx < 0) return@LaunchedEffect
+        val targetRowIdx = itemIdx / cols
+        val lazyIdx = headerCount + targetRowIdx
+        val isVisible = listState.layoutInfo.visibleItemsInfo.any { it.index == lazyIdx }
+        if (!isVisible) {
+            listState.scrollToItem((lazyIdx - 1).coerceAtLeast(0))
         }
+        delay(80L)
+        requesterFor(targetId).safeRequestFocus()
+        delay(80L)
+        requesterFor(targetId).safeRequestFocus()
+        viewModel.consumeRestoreMediaFocus()
     }
 
-    val upFromPagination: () -> Boolean = {
-        if (rows.isNotEmpty()) {
-            gridRequesters[rows.lastIndex][0].safeRequestFocus()
-        } else {
-            upFromGridRow0()
-        }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(scrollState)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+    LazyColumn(
+        state = listState,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // Header + Sort row
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(heading, style = MaterialTheme.typography.headlineMedium)
-                if (isWide) {
-                    Text(subtitle, color = GrinchColors.TextSecondary, fontSize = 12.sp)
-                }
-            }
+        item(key = "header") {
             Row(
-                modifier = Modifier.tvSectionBoundary(
-                    onUp = { topNavFocusRequester.safeRequestFocus() },
-                    onDown = { platformFirstFocus.safeRequestFocus() }
-                ),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                SORT_OPTIONS.forEachIndexed { idx, (sortKey, sortLabel) ->
-                    FilterChipItem(
-                        label = sortLabel,
-                        selected = state.sortBy == sortKey,
-                        focusRequester = if (idx == 0) effectiveSortFirstFocus else null,
-                        onClick = { viewModel.updateCatalogFilter(tab, sortBy = sortKey) }
-                    )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(heading, style = MaterialTheme.typography.headlineMedium)
+                    if (isWide) {
+                        Text(subtitle, color = GrinchColors.TextSecondary, fontSize = 12.sp)
+                    }
+                }
+                Row(
+                    modifier = Modifier.tvSectionBoundary(
+                        onUp = { topNavFocusRequester.safeRequestFocus() },
+                        onDown = { platformFirstFocus.safeRequestFocus() }
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    SORT_OPTIONS.forEachIndexed { idx, (sortKey, sortLabel) ->
+                        FilterChipItem(
+                            label = sortLabel,
+                            selected = state.sortBy == sortKey,
+                            focusRequester = if (idx == 0) effectiveSortFirstFocus else null,
+                            onClick = { viewModel.updateCatalogFilter(tab, sortBy = sortKey) }
+                        )
+                    }
                 }
             }
         }
 
-        // Streaming Platforms (deterministic multi-line D-pad navigation on TV!)
-        if (isWide) {
-            TvFlowChipGroup(
-                items = providerChips,
-                firstChipFocusRequester = platformFirstFocus,
-                onUp = { effectiveSortFirstFocus.safeRequestFocus() },
-                onDown = downFromPlatforms
-            ) { _, p, fr ->
-                if (p == null) {
-                    FilterChipItem(
-                        label = "Toutes plateformes",
-                        selected = state.selectedProviderId == null,
-                        focusRequester = fr,
-                        onClick = { viewModel.updateCatalogFilter(tab, providerId = null, updateProvider = true) }
-                    )
-                } else {
-                    FilterChipItem(
-                        label = p.name,
-                        selected = state.selectedProviderId == p.id,
-                        dotColor = Color(p.colorHex),
-                        focusRequester = fr,
-                        onClick = {
-                            viewModel.updateCatalogFilter(
-                                tab,
-                                providerId = if (state.selectedProviderId == p.id) null else p.id,
-                                updateProvider = true
-                            )
-                        }
-                    )
-                }
-            }
-        } else {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .tvSectionBoundary(
-                        onUp = { effectiveSortFirstFocus.safeRequestFocus() },
-                        onDown = downFromPlatforms
-                    )
-                    .horizontalScroll(rememberScrollState())
-                    .padding(vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
-            ) {
-                FilterChipItem(
-                    label = "Toutes plateformes",
-                    selected = state.selectedProviderId == null,
-                    focusRequester = platformFirstFocus,
-                    onClick = { viewModel.updateCatalogFilter(tab, providerId = null, updateProvider = true) }
-                )
-                STREAMING_PROVIDERS.forEach { p ->
-                    FilterChipItem(
-                        label = p.name,
-                        selected = state.selectedProviderId == p.id,
-                        dotColor = Color(p.colorHex),
-                        onClick = {
-                            viewModel.updateCatalogFilter(
-                                tab,
-                                providerId = if (state.selectedProviderId == p.id) null else p.id,
-                                updateProvider = true
-                            )
-                        }
-                    )
-                }
-            }
-        }
-
-        // Genres (deterministic multi-line D-pad navigation on TV!)
-        if (state.genres.isNotEmpty()) {
+        // Streaming Platforms
+        item(key = "platforms") {
             if (isWide) {
                 TvFlowChipGroup(
-                    items = genreChips,
-                    firstChipFocusRequester = genreFirstFocus,
-                    onUp = { platformFirstFocus.safeRequestFocus() },
-                    onDown = downFromGenres
-                ) { _, g, fr ->
-                    if (g == null) {
+                    items = providerChips,
+                    firstChipFocusRequester = platformFirstFocus,
+                    onUp = { effectiveSortFirstFocus.safeRequestFocus() },
+                    onDown = downFromPlatforms
+                ) { _, p, fr ->
+                    if (p == null) {
                         FilterChipItem(
-                            label = "Tous les genres",
-                            selected = state.selectedGenreId == null,
+                            label = "Toutes plateformes",
+                            selected = state.selectedProviderId == null,
                             focusRequester = fr,
-                            onClick = { viewModel.updateCatalogFilter(tab, genreId = null, updateGenre = true) }
+                            onClick = { viewModel.updateCatalogFilter(tab, providerId = null, updateProvider = true) }
                         )
                     } else {
                         FilterChipItem(
-                            label = g.name,
-                            selected = state.selectedGenreId == g.id,
+                            label = p.name,
+                            selected = state.selectedProviderId == p.id,
+                            dotColor = Color(p.colorHex),
                             focusRequester = fr,
                             onClick = {
                                 viewModel.updateCatalogFilter(
                                     tab,
-                                    genreId = if (state.selectedGenreId == g.id) null else g.id,
-                                    updateGenre = true
+                                    providerId = if (state.selectedProviderId == p.id) null else p.id,
+                                    updateProvider = true
                                 )
                             }
                         )
@@ -315,28 +264,29 @@ fun CatalogScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .tvSectionBoundary(
-                            onUp = { platformFirstFocus.safeRequestFocus() },
-                            onDown = downFromGenres
+                            onUp = { effectiveSortFirstFocus.safeRequestFocus() },
+                            onDown = downFromPlatforms
                         )
                         .horizontalScroll(rememberScrollState())
                         .padding(vertical = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
                     FilterChipItem(
-                        label = "Tous les genres",
-                        selected = state.selectedGenreId == null,
-                        focusRequester = genreFirstFocus,
-                        onClick = { viewModel.updateCatalogFilter(tab, genreId = null, updateGenre = true) }
+                        label = "Toutes plateformes",
+                        selected = state.selectedProviderId == null,
+                        focusRequester = platformFirstFocus,
+                        onClick = { viewModel.updateCatalogFilter(tab, providerId = null, updateProvider = true) }
                     )
-                    state.genres.forEach { g ->
+                    STREAMING_PROVIDERS.forEach { p ->
                         FilterChipItem(
-                            label = g.name,
-                            selected = state.selectedGenreId == g.id,
+                            label = p.name,
+                            selected = state.selectedProviderId == p.id,
+                            dotColor = Color(p.colorHex),
                             onClick = {
                                 viewModel.updateCatalogFilter(
                                     tab,
-                                    genreId = if (state.selectedGenreId == g.id) null else g.id,
-                                    updateGenre = true
+                                    providerId = if (state.selectedProviderId == p.id) null else p.id,
+                                    updateProvider = true
                                 )
                             }
                         )
@@ -345,204 +295,222 @@ fun CatalogScreen(
             }
         }
 
-        when {
-            state.loading -> {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(260.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator(color = GrinchColors.AccentBright)
-                }
-            }
-            state.error != null && state.items.isEmpty() -> {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(260.dp),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(state.error!!, color = GrinchColors.TextSecondary)
-                    Spacer(Modifier.height(10.dp))
-                    Box(
-                        modifier = Modifier
-                            .tvSectionBoundary(onUp = upFromGridRow0)
-                            .tvFocusable(
-                                shape = RoundedCornerShape(8.dp),
-                                focusRequester = retryFocus,
-                                onClick = { viewModel.loadCatalog(tab, reset = true) }
+        // Genres
+        if (hasGenres) {
+            item(key = "genres") {
+                if (isWide) {
+                    TvFlowChipGroup(
+                        items = genreChips,
+                        firstChipFocusRequester = genreFirstFocus,
+                        onUp = { platformFirstFocus.safeRequestFocus() },
+                        onDown = downFromGenres
+                    ) { _, g, fr ->
+                        if (g == null) {
+                            FilterChipItem(
+                                label = "Tous les genres",
+                                selected = state.selectedGenreId == null,
+                                focusRequester = fr,
+                                onClick = { viewModel.updateCatalogFilter(tab, genreId = null, updateGenre = true) }
                             )
-                            .background(GrinchColors.Accent, RoundedCornerShape(8.dp))
-                            .padding(horizontal = 16.dp, vertical = 9.dp)
-                    ) {
-                        Text("Réessayer", color = GrinchColors.OnAccent, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-            pageItems.isEmpty() -> {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(220.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("Aucun résultat pour ces filtres.", color = GrinchColors.TextSecondary, fontSize = 14.sp)
-                }
-            }
-            else -> {
-                // Eager chunked grid with exact per-cell D-pad column preservation!
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    rows.forEachIndexed { r, rowItems ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            rowItems.forEachIndexed { c, m ->
-                                val cellFr = gridRequesters.getOrNull(r)?.getOrNull(c)
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .tvSectionBoundary(
-                                            onUp = {
-                                                if (r > 0) {
-                                                    val prevRow = gridRequesters[r - 1]
-                                                    prevRow[c.coerceAtMost(prevRow.lastIndex)].safeRequestFocus()
-                                                } else {
-                                                    upFromGridRow0()
-                                                }
-                                            },
-                                            onDown = {
-                                                if (r < rows.lastIndex) {
-                                                    val nextRow = gridRequesters[r + 1]
-                                                    nextRow[c.coerceAtMost(nextRow.lastIndex)].safeRequestFocus()
-                                                } else {
-                                                    downFromLastRow()
-                                                }
-                                            },
-                                            onLeft = {
-                                                if (c > 0) {
-                                                    gridRequesters[r][c - 1].safeRequestFocus()
-                                                } else {
-                                                    true
-                                                }
-                                            },
-                                            onRight = {
-                                                if (c < rowItems.lastIndex) {
-                                                    gridRequesters[r][c + 1].safeRequestFocus()
-                                                } else {
-                                                    true
-                                                }
-                                            }
-                                        )
-                                ) {
-                                    MediaPosterCard(
-                                        media = m,
-                                        width = null,
-                                        modifier = Modifier.fillMaxWidth(),
-                                        focusRequester = cellFr,
-                                        onClick = { viewModel.openDetail(mediaType, m.id) }
+                        } else {
+                            FilterChipItem(
+                                label = g.name,
+                                selected = state.selectedGenreId == g.id,
+                                focusRequester = fr,
+                                onClick = {
+                                    viewModel.updateCatalogFilter(
+                                        tab,
+                                        genreId = if (state.selectedGenreId == g.id) null else g.id,
+                                        updateGenre = true
                                     )
                                 }
-                            }
-                            repeat((cols - rowItems.size).coerceAtLeast(0)) {
-                                Spacer(Modifier.weight(1f))
-                            }
-                        }
-                    }
-                }
-
-                // Clean pagination bar
-                if (showPagination) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .tvSectionBoundary(onUp = upFromPagination)
-                            .padding(top = 10.dp, bottom = 22.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (safePage > 0) {
-                            Row(
-                                modifier = Modifier
-                                    .tvFocusable(
-                                        shape = RoundedCornerShape(10.dp),
-                                        unfocusedBorderColor = GrinchColors.BorderLight,
-                                        focusRequester = prevPageFocus,
-                                        onClick = {
-                                            localPage = (safePage - 1).coerceAtLeast(0)
-                                            scope.launch { scrollState.animateScrollTo(0) }
-                                        }
-                                    )
-                                    .background(GrinchColors.SurfaceElevated, RoundedCornerShape(10.dp))
-                                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, tint = GrinchColors.TextPrimary, modifier = Modifier.size(16.dp))
-                                Text("Précédent", color = GrinchColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                            }
-                            Spacer(Modifier.size(12.dp))
-                        }
-
-                        Text(
-                            text = "Page ${safePage + 1}",
-                            color = GrinchColors.TextSecondary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 10.dp)
-                        )
-
-                        if (canGoNext) {
-                            Spacer(Modifier.size(12.dp))
-                            Row(
-                                modifier = Modifier
-                                    .tvFocusable(
-                                        shape = RoundedCornerShape(10.dp),
-                                        enabled = !state.loadingMore,
-                                        unfocusedBorderColor = GrinchColors.Accent.copy(alpha = 0.6f),
-                                        focusRequester = nextPageFocus,
-                                        onClick = {
-                                            if ((safePage + 1) < totalLoadedPages) {
-                                                localPage = safePage + 1
-                                                scope.launch { scrollState.animateScrollTo(0) }
-                                            } else if (state.page < state.totalPages) {
-                                                viewModel.loadCatalog(tab, reset = false)
-                                            }
-                                        }
-                                    )
-                                    .background(GrinchColors.SurfaceElevated, RoundedCornerShape(10.dp))
-                                    .padding(horizontal = 18.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                if (state.loadingMore) {
-                                    CircularProgressIndicator(
-                                        color = GrinchColors.AccentBright,
-                                        strokeWidth = 2.dp,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Text("Chargement…", color = GrinchColors.AccentBright, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                } else {
-                                    Text(
-                                        text = if ((safePage + 1) < totalLoadedPages) "Suivant" else "Charger plus",
-                                        color = GrinchColors.AccentBright,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 13.sp
-                                    )
-                                    Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null, tint = GrinchColors.AccentBright, modifier = Modifier.size(16.dp))
-                                }
-                            }
+                            )
                         }
                     }
                 } else {
-                    Spacer(Modifier.height(20.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tvSectionBoundary(
+                                onUp = { platformFirstFocus.safeRequestFocus() },
+                                onDown = downFromGenres
+                            )
+                            .horizontalScroll(rememberScrollState())
+                            .padding(vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        FilterChipItem(
+                            label = "Tous les genres",
+                            selected = state.selectedGenreId == null,
+                            focusRequester = genreFirstFocus,
+                            onClick = { viewModel.updateCatalogFilter(tab, genreId = null, updateGenre = true) }
+                        )
+                        state.genres.forEach { g ->
+                            FilterChipItem(
+                                label = g.name,
+                                selected = state.selectedGenreId == g.id,
+                                onClick = {
+                                    viewModel.updateCatalogFilter(
+                                        tab,
+                                        genreId = if (state.selectedGenreId == g.id) null else g.id,
+                                        updateGenre = true
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        when {
+            state.loading -> {
+                item(key = "loading") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(260.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(color = GrinchColors.AccentBright)
+                    }
+                }
+            }
+            state.error != null && state.items.isEmpty() -> {
+                item(key = "error") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(260.dp),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(state.error!!, color = GrinchColors.TextSecondary)
+                        Spacer(Modifier.height(10.dp))
+                        Box(
+                            modifier = Modifier
+                                .tvSectionBoundary(onUp = upFromGridRow0)
+                                .tvFocusable(
+                                    shape = RoundedCornerShape(8.dp),
+                                    focusRequester = retryFocus,
+                                    onClick = { viewModel.loadCatalog(tab, reset = true) }
+                                )
+                                .background(GrinchColors.Accent, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 16.dp, vertical = 9.dp)
+                        ) {
+                            Text("Réessayer", color = GrinchColors.OnAccent, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+            state.items.isEmpty() -> {
+                item(key = "empty") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(220.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("Aucun résultat pour ces filtres.", color = GrinchColors.TextSecondary, fontSize = 14.sp)
+                    }
+                }
+            }
+            else -> {
+                itemsIndexed(
+                    items = rows,
+                    key = { r, rowItems -> "row_${r}_${rowItems.firstOrNull()?.id ?: 0}" }
+                ) { r, rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        rowItems.forEachIndexed { c, m ->
+                            val cellFr = requesterFor(m.id)
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .tvSectionBoundary(
+                                        onUp = {
+                                            if (r > 0) {
+                                                val prevRow = rows[r - 1]
+                                                val target = prevRow[c.coerceAtMost(prevRow.lastIndex)]
+                                                requesterFor(target.id).safeRequestFocus()
+                                            } else {
+                                                upFromGridRow0()
+                                            }
+                                        },
+                                        onDown = {
+                                            if (r >= rows.lastIndex - 2 && !state.loadingMore && state.page < state.totalPages) {
+                                                viewModel.loadCatalog(tab, reset = false)
+                                            }
+                                            if (r < rows.lastIndex) {
+                                                val nextRow = rows[r + 1]
+                                                val target = nextRow[c.coerceAtMost(nextRow.lastIndex)]
+                                                requesterFor(target.id).safeRequestFocus()
+                                            } else {
+                                                // Keep focus pinned on the last row while infinite scroll appends more items
+                                                true
+                                            }
+                                        },
+                                        onLeft = {
+                                            if (c > 0) {
+                                                requesterFor(rowItems[c - 1].id).safeRequestFocus()
+                                            } else {
+                                                true
+                                            }
+                                        },
+                                        onRight = {
+                                            if (c < rowItems.lastIndex) {
+                                                requesterFor(rowItems[c + 1].id).safeRequestFocus()
+                                            } else {
+                                                true
+                                            }
+                                        }
+                                    )
+                            ) {
+                                MediaPosterCard(
+                                    media = m,
+                                    width = null,
+                                    viewModel = viewModel,
+                                    fallbackType = mediaType,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    focusRequester = cellFr,
+                                    onClick = { viewModel.openDetail(mediaType, m.id) }
+                                )
+                            }
+                        }
+                        repeat((cols - rowItems.size).coerceAtLeast(0)) {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+
+                // Infinite scroll footer loader (no pagination buttons!)
+                item(key = "footer") {
+                    if (state.loadingMore) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 18.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CircularProgressIndicator(
+                                color = GrinchColors.AccentBright,
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.size(10.dp))
+                            Text(
+                                text = "Chargement de la suite…",
+                                color = GrinchColors.TextSecondary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    } else {
+                        Spacer(Modifier.height(24.dp))
+                    }
                 }
             }
         }

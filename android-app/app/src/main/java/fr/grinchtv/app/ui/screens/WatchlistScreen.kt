@@ -25,9 +25,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,14 +57,34 @@ fun WatchlistScreen(
 ) {
     val watchlist by viewModel.watchlist.collectAsState()
     val history by viewModel.history.collectAsState()
+    val restoreMediaKey by viewModel.restoreMediaFocusKey.collectAsState()
     val visibleHistory = remember(history) { history.take(50) }
     val cols = if (isWide) 6 else 3
     val rows = remember(watchlist, cols) { watchlist.chunked(cols) }
 
+    val watchlistCellMap = remember { mutableMapOf<String, FocusRequester>() }
+    fun requesterFor(type: String, id: Int, r: Int, c: Int): FocusRequester {
+        if (r == 0 && c == 0 && entryFocusRequester != null) return entryFocusRequester
+        return watchlistCellMap.getOrPut("$type:$id") { FocusRequester() }
+    }
+
+    LaunchedEffect(restoreMediaKey, watchlist.size) {
+        val targetKey = restoreMediaKey ?: return@LaunchedEffect
+        val idx = watchlist.indexOfFirst { "${it.type}:${it.id}" == targetKey }
+        if (idx < 0) return@LaunchedEffect
+        val item = watchlist[idx]
+        delay(80L)
+        requesterFor(item.type, item.id, idx / cols, idx % cols).safeRequestFocus()
+        delay(80L)
+        requesterFor(item.type, item.id, idx / cols, idx % cols).safeRequestFocus()
+        viewModel.consumeRestoreMediaFocus()
+    }
+
     val watchlistRequesters = remember(rows.size, cols, entryFocusRequester) {
         List(rows.size) { r ->
             List(rows[r].size) { c ->
-                if (r == 0 && c == 0 && entryFocusRequester != null) entryFocusRequester else FocusRequester()
+                val it = rows[r][c]
+                requesterFor(it.type, it.id, r, c)
             }
         }
     }
@@ -164,6 +186,8 @@ fun WatchlistScreen(
                                 MediaPosterCard(
                                     media = item.toTmdbMedia(),
                                     width = null,
+                                    viewModel = viewModel,
+                                    fallbackType = item.type,
                                     modifier = Modifier.fillMaxWidth(),
                                     focusRequester = cellFr,
                                     onClick = { viewModel.openDetail(item.type, item.id) }

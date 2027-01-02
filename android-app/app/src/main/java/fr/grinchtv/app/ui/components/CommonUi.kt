@@ -3,6 +3,7 @@ package fr.grinchtv.app.ui.components
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,7 +14,9 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.horizontalScroll
@@ -44,6 +47,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -55,8 +60,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -66,8 +73,11 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import fr.grinchtv.app.R
 import fr.grinchtv.app.data.AppTab
+import fr.grinchtv.app.data.PosterBadgeInfo
+import fr.grinchtv.app.data.RequestModalTarget
 import fr.grinchtv.app.data.SessionState
 import fr.grinchtv.app.data.TmdbMedia
+import fr.grinchtv.app.ui.MainViewModel
 import fr.grinchtv.app.ui.theme.GrinchColors
 import fr.grinchtv.app.ui.theme.tvFocusable
 import java.text.SimpleDateFormat
@@ -354,9 +364,22 @@ fun MediaPosterCard(
     modifier: Modifier = Modifier,
     width: Dp? = 136.dp,
     badgeText: String? = null,
+    viewModel: MainViewModel? = null,
+    fallbackType: String = "movie",
     focusRequester: FocusRequester? = null,
     onClick: () -> Unit
 ) {
+    val resolvedType = media.resolvedType(fallbackType)
+    var badgeInfo by remember(media.id, resolvedType, media.release_date, media.first_air_date) {
+        mutableStateOf(PosterBadgeInfo())
+    }
+    LaunchedEffect(viewModel, media.id, resolvedType, media.release_date, media.first_air_date) {
+        if (viewModel == null || media.id <= 0) return@LaunchedEffect
+        badgeInfo = viewModel.resolvePosterBadges(media, resolvedType)
+    }
+    val upcoming = badgeInfo.upcomingRelease
+    val camHd = badgeInfo.camHdEstimate
+
     val sizeMod = if (width != null) modifier.width(width) else modifier.fillMaxWidth()
     Column(
         modifier = sizeMod
@@ -373,6 +396,7 @@ fun MediaPosterCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(2f / 3f)
+                .clipToBounds()
                 .background(GrinchColors.SurfaceElevated)
         ) {
             AsyncImage(
@@ -384,7 +408,7 @@ fun MediaPosterCard(
             if (media.vote_average > 0.1) {
                 Row(
                     modifier = Modifier
-                        .align(Alignment.TopEnd)
+                        .align(if (upcoming != null) Alignment.BottomEnd else Alignment.TopEnd)
                         .padding(6.dp)
                         .background(GrinchColors.Black.copy(alpha = 0.78f), RoundedCornerShape(5.dp))
                         .padding(horizontal = 5.dp, vertical = 2.dp),
@@ -405,16 +429,78 @@ fun MediaPosterCard(
                     )
                 }
             }
-            if (!badgeText.isNullOrBlank()) {
+
+            // Diagonal corner ribbon: future FR digital / next-episode (+1d FR) OR red "PAS DE SOURCE"
+            if (upcoming != null) {
+                val ribbonBg = if (upcoming.isUnavailable) Color(0xFFB91C1C) else Color(0xFF52D11B)
+                val ribbonBorder = if (upcoming.isUnavailable) Color(0xFF7F1D1D) else Color(0xFF3AA60D)
+                val ribbonFg = if (upcoming.isUnavailable) Color.White else Color(0xFFE10600)
+                val ribbonClickMod = if (upcoming.isUnavailable && viewModel != null) {
+                    Modifier.clickable {
+                        viewModel.openRequest(
+                            RequestModalTarget(
+                                type = resolvedType,
+                                id = media.id,
+                                title = media.displayTitle,
+                                year = media.releaseYear,
+                                posterPath = media.poster_path,
+                                releaseDateFr = upcoming.iso
+                            )
+                        )
+                    }
+                } else {
+                    Modifier
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = 34.dp, y = 17.dp)
+                        .requiredWidth(138.dp)
+                        .rotate(45f)
+                        .then(ribbonClickMod)
+                        .background(ribbonBg)
+                        .border(1.dp, ribbonBorder.copy(alpha = 0.85f))
+                        .padding(vertical = 3.5.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (upcoming.isUnavailable) "PAS DE SOURCE" else upcoming.ribbonLabel,
+                        color = ribbonFg,
+                        fontSize = if (upcoming.isUnavailable) 8.sp else 9.5.sp,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = if (upcoming.isUnavailable) 0.4.sp else 0.5.sp,
+                        maxLines = 1,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+
+            // Top-left badge: custom badge, next-episode pill, or movie quality badge (CAM / HD/CAM / HD)
+            val topLeftBadge: Triple<String, Color, Color>? = when {
+                !badgeText.isNullOrBlank() -> Triple(badgeText, GrinchColors.AccentBright, GrinchColors.OnAccent)
+                upcoming != null && upcoming.isNextEpisode && upcoming.episodeLabel.isNotBlank() ->
+                    Triple(upcoming.episodeLabel, Color(0xE610200D), Color(0xFF8FD95D))
+                upcoming == null && camHd != null -> when (camHd.phase) {
+                    "hd" -> Triple("HD", Color(0xE610200D), Color(0xFF8FD95D))
+                    "mixed", "transition" -> Triple("HD/CAM", Color(0xE61D1A10), Color(0xFFF6E3A8))
+                    else -> Triple("CAM", Color(0xE61D1A10), Color(0xFFF6E3A8))
+                }
+                else -> null
+            }
+            if (topLeftBadge != null) {
+                val (label, bg, fg) = topLeftBadge
+                val borderColor = if (bg == GrinchColors.AccentBright) Color.Transparent else fg.copy(alpha = 0.65f)
                 Text(
-                    text = badgeText,
-                    color = GrinchColors.OnAccent,
+                    text = label,
+                    color = fg,
                     fontSize = 9.sp,
                     fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(6.dp)
-                        .background(GrinchColors.AccentBright, RoundedCornerShape(4.dp))
+                        .background(bg, RoundedCornerShape(4.dp))
+                        .border(1.dp, borderColor, RoundedCornerShape(4.dp))
                         .padding(horizontal = 5.dp, vertical = 2.dp)
                 )
             }
@@ -445,6 +531,10 @@ fun MediaCarouselRow(
     title: String,
     items: List<TmdbMedia>,
     cardWidth: Dp = 138.dp,
+    viewModel: MainViewModel? = null,
+    fallbackType: String = "movie",
+    restoreMediaKey: String? = null,
+    restoreFocusRequester: FocusRequester? = null,
     firstCardFocusRequester: FocusRequester? = null,
     onUp: (() -> Boolean)? = null,
     onDown: (() -> Boolean)? = null,
@@ -497,10 +587,18 @@ fun MediaCarouselRow(
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             items.take(20).forEachIndexed { idx, media ->
+                val itemKey = "${media.resolvedType(fallbackType)}:${media.id}"
+                val targetFr = when {
+                    restoreMediaKey != null && itemKey == restoreMediaKey && restoreFocusRequester != null -> restoreFocusRequester
+                    idx == 0 -> firstCardFocusRequester
+                    else -> null
+                }
                 MediaPosterCard(
                     media = media,
                     width = cardWidth,
-                    focusRequester = if (idx == 0) firstCardFocusRequester else null,
+                    viewModel = viewModel,
+                    fallbackType = fallbackType,
+                    focusRequester = targetFr,
                     onClick = { onSelect(media) }
                 )
             }

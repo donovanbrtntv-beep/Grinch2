@@ -18,6 +18,7 @@ import fr.grinchtv.app.data.MediaDetailTarget
 import fr.grinchtv.app.data.MovieCamHdEstimate
 import fr.grinchtv.app.data.PlaybackTarget
 import fr.grinchtv.app.data.PlayerSource
+import fr.grinchtv.app.data.PosterBadgeInfo
 import fr.grinchtv.app.data.RequestModalTarget
 import fr.grinchtv.app.data.SessionState
 import fr.grinchtv.app.data.StreamConfig
@@ -145,6 +146,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _restoreChannelFocusId = MutableStateFlow<String?>(null)
     val restoreChannelFocusId: StateFlow<String?> = _restoreChannelFocusId.asStateFlow()
 
+    private var lastOpenedMediaKey: String? = null
+    private val _restoreMediaFocusKey = MutableStateFlow<String?>(null)
+    val restoreMediaFocusKey: StateFlow<String?> = _restoreMediaFocusKey.asStateFlow()
+
     private val _epgGuide = MutableStateFlow<EpgGuideData?>(null)
     val epgGuide: StateFlow<EpgGuideData?> = _epgGuide.asStateFlow()
 
@@ -255,11 +260,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun closeSearch() { _searchOpen.value = false }
 
     fun openDetail(type: String, id: Int) {
+        // Remember the card from the underlying grid/carousel ONLY on initial modal open
+        // (chaining to similar titles inside the modal keeps returning to the original card!)
+        if (_detailTarget.value == null) {
+            lastOpenedMediaKey = "$type:$id"
+        }
         _searchOpen.value = false
         _detailTarget.value = MediaDetailTarget(type, id)
     }
 
-    fun closeDetail() { _detailTarget.value = null }
+    fun closeDetail() {
+        _detailTarget.value = null
+        lastOpenedMediaKey?.let { _restoreMediaFocusKey.value = it }
+    }
+
+    fun consumeRestoreMediaFocus() {
+        _restoreMediaFocusKey.value = null
+    }
 
     fun openPerson(personId: Int) { _personTargetId.value = personId }
     fun closePerson() { _personTargetId.value = null }
@@ -387,7 +404,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _personTargetId.value != null -> { _personTargetId.value = null; true }
             _settingsModalOpen.value -> { _settingsModalOpen.value = false; true }
             _sessionModalOpen.value -> { _sessionModalOpen.value = false; true }
-            _detailTarget.value != null -> { _detailTarget.value = null; true }
+            _detailTarget.value != null -> { closeDetail(); true }
             _searchOpen.value -> { _searchOpen.value = false; true }
             _activeTab.value != AppTab.HOME -> { _activeTab.value = AppTab.HOME; true }
             else -> false
@@ -1043,6 +1060,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun resolveMovieCamHd(details: TmdbMediaDetails): MovieCamHdEstimate? =
         runCatching { tmdb.resolveMovieCamHdEstimate(details, _streamConfig.value, localServerBaseUrl) }.getOrNull()
+
+    suspend fun resolvePosterBadges(media: TmdbMedia, type: String): PosterBadgeInfo =
+        runCatching { tmdb.resolvePosterBadgeInfo(media, type, _streamConfig.value) }.getOrDefault(PosterBadgeInfo())
 
     suspend fun sendDiscordRequest(target: RequestModalTarget, note: String): Result<Unit> =
         tmdb.sendDiscordRequest(target, note)

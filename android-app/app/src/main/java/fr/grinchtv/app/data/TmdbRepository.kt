@@ -21,6 +21,8 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -33,7 +35,12 @@ class TmdbRepository {
         .build()
 
     private data class CacheEntry(val expiresAt: Long, val body: String)
+    private data class CachedBadge(val expiresAt: Long, val value: PosterBadgeInfo)
+    private data class CachedAvail(val expiresAt: Long, val available: Boolean)
     private val cache = ConcurrentHashMap<String, CacheEntry>()
+    private val posterBadgeCache = ConcurrentHashMap<String, CachedBadge>()
+    private val availCache = ConcurrentHashMap<String, CachedAvail>()
+    private val badgeSemaphore = Semaphore(4)
 
     private val apiKey: String
         get() = BuildConfig.TMDB_API_KEY.trim()
@@ -351,26 +358,60 @@ class TmdbRepository {
     ): String? {
         val clean = airDate?.trim()?.take(10).orEmpty()
         if (!Regex("""^\d{4}-\d{2}-\d{2}$""").matches(clean)) return null
-        val americas = setOf("US", "CA", "MX", "BR", "AR", "CO", "CL", "PE")
-        val euOrSimulcast = setOf(
-            "FR", "BE", "CH", "LU", "GB", "DE", "ES", "IT", "NL", "SE", "NO", "DK", "FI", "PT", "PL", "IE"
-        )
-        val globalSameDay = Regex("""\b(netflix|prime video|amazon|apple tv|disney\+|disney plus)\b""", RegexOption.IGNORE_CASE)
-        val usEveningNet = Regex(
-            """\b(hbo|max|showtime|starz|amc|fx|cbs|nbc|abc|fox|the cw|syfy|usa network|tnt|tbs|hulu|peacock|paramount\+|adult swim|comedy central|cartoon network)\b""",
-            RegexOption.IGNORE_CASE
-        )
+        val frenchLocal = setOf("FR", "BE", "CH", "LU")
         val upper = originCountry.map { it.uppercase(Locale.US) }
-        val isLocalEu = upper.any { it in euOrSimulcast }
-        val isAmericas = upper.any { it in americas }
-        val netNames = networks.joinToString(" ") { it.name }
-        val isGlobalSameDay = globalSameDay.containsMatchIn(netNames)
-        val isUsEvening = usEveningNet.containsMatchIn(netNames)
-        return if (!isLocalEu && (isUsEvening || (isAmericas && !isGlobalSameDay))) {
+        val isFrenchLocal = upper.any { it in frenchLocal }
+        // TMDB uses the US/original broadcast date for non-French series (including US/GB shows like HBO/Max):
+        // add +1 day for France availability.
+        return if (!isFrenchLocal) {
             addDaysToIso(clean, 1)
         } else {
             clean
         }
+    }
+
+    private suspend fun fetchTvSummaryForDates(tvId: Int): TmdbMediaDetails? =
+        runCatching {
+            val raw = get("tv/$tvId")
+            json.decodeFromString<TmdbMediaDetails>(raw).copy(media_type = "tv")
+        }.getOrNull()
+
+    private suspend fun checkAnySourceAvailableCached(
+        type: String,
+        id: Int,
+        title: String,
+        config: StreamConfig
+    ): Boolean {
+        val key = "$type:$id"
+        val now = System.currentTimeMillis()
+        availCache[key]?.let { if (it.expiresAt > now) return it.available }
+        val target = PlaybackTarget(id = id, type = type, title = title, season = 1, episode = 1)
+        val hasBlink = checkAvailability(PlayerSource.BLINKFLUX, target, config)
+        val available = if (hasBlink) true else checkAvailability(PlayerSource.MOVIEZ, target, config)
+        if (availCache.size > 600) availCache.clear()
+        availCache[key] = CachedAvail(now + if (available) 20 * 60_000L else 5 * 60_000L, available)
+        return available
+    }
+
+    private fun makeNextEpisodeRelease(iso: String, ep: TmdbNextEpisode): UpcomingReleaseInfo {
+        val epLabel = if (ep.season_number > 0 && ep.episode_number > 0) {
+            "S${ep.season_number}E${ep.episode_number}"
+        } else if (ep.episode_number > 0) {
+            "Ép. ${ep.episode_number}"
+        } else {
+            ""
+        }
+        return UpcomingReleaseInfo(
+            iso = iso,
+            ribbonLabel = formatFranceDateCompact(iso),
+            fullLabel = formatFranceDateFull(iso),
+            isDigital = true,
+            isFranceExact = true,
+            isEstimated = false,
+            isUnavailable = false,
+            isNextEpisode = true,
+            episodeLabel = epLabel
+        )
     }
 
     private suspend fun fetchMovieReleaseDates(tmdbId: Int): List<RawReleaseDateRow>? =
@@ -546,6 +587,18 @@ class TmdbRepository {
         val todayFR = todayFranceIso()
         val baseDate = (if (type == "tv") details.first_air_date else details.release_date)?.trim()?.take(10).orEmpty()
 
+        // For series/animes, always show the upcoming next episode date (+1 day FR shift for non-French originals)
+        // even if earlier episodes are already available!
+        if (type == "tv") {
+            val nextEp = details.next_episode_to_air
+            if (nextEp != null && !nextEp.air_date.isNullOrBlank()) {
+                val frNextIso = getFranceAirDateIso(nextEp.air_date, details.origin_country, details.networks)
+                if (frNextIso != null && frNextIso >= todayFR) {
+                    return makeNextEpisodeRelease(frNextIso, nextEp)
+                }
+            }
+        }
+
         val dateInfo: UpcomingReleaseInfo? = if (type == "movie") {
             if (Regex("""^\d{4}-\d{2}-\d{2}$""").matches(baseDate) && diffDaysFromTodayFR(baseDate) < -240) {
                 makePassedRelease(baseDate, isFranceExact = false, isEstimated = false)
@@ -577,17 +630,8 @@ class TmdbRepository {
 
         if (dateInfo == null) return null
 
-        val target = PlaybackTarget(
-            id = details.id,
-            type = type,
-            title = details.displayTitle,
-            season = 1,
-            episode = 1
-        )
-        val hasBlink = checkAvailability(PlayerSource.BLINKFLUX, target, config)
-        if (hasBlink) return null
-        val hasMoviez = checkAvailability(PlayerSource.MOVIEZ, target, config)
-        if (hasMoviez) return null
+        val hasSource = checkAnySourceAvailableCached(type, details.id, details.displayTitle, config)
+        if (hasSource) return null
 
         return dateInfo
     }
@@ -601,6 +645,94 @@ class TmdbRepository {
         val baseDate = details.release_date?.trim()?.take(10).orEmpty()
         val rows = fetchMovieReleaseDates(details.id).orEmpty()
         return computeMovieCamHdEstimate(rows, baseDate, todayFR)
+    }
+
+    /**
+     * Resolves both the diagonal release/next-episode/no-source ribbon AND the movie quality badge
+     * for poster cards on all Android form factors (TV, box, phone, tablet).
+     * Uses caching + a small semaphore to stay snappy while scrolling infinite grids.
+     */
+    suspend fun resolvePosterBadgeInfo(
+        media: TmdbMedia,
+        type: String,
+        config: StreamConfig
+    ): PosterBadgeInfo {
+        val todayFR = todayFranceIso()
+        val cacheKey = "$type:${media.id}:$todayFR"
+        val now = System.currentTimeMillis()
+        posterBadgeCache[cacheKey]?.let { if (it.expiresAt > now) return it.value }
+
+        return badgeSemaphore.withPermit {
+            posterBadgeCache[cacheKey]?.let { if (it.expiresAt > System.currentTimeMillis()) return@withPermit it.value }
+
+            val result = if (type == "movie") {
+                val baseDate = media.release_date?.trim()?.take(10).orEmpty()
+                val validBase = Regex("""^\d{4}-\d{2}-\d{2}$""").matches(baseDate)
+                val rows = if (validBase && diffDaysFromTodayFR(baseDate) >= -240) {
+                    fetchMovieReleaseDates(media.id)
+                } else {
+                    emptyList()
+                }
+                val dateInfo = when {
+                    validBase && diffDaysFromTodayFR(baseDate) < -240 ->
+                        makePassedRelease(baseDate, isFranceExact = false, isEstimated = false)
+                    rows == null && validBase -> {
+                        val est = addMonthsToIso(baseDate, 4)
+                        if (est > todayFR) makeUpcomingRelease(est, false, true)
+                        else makePassedRelease(est, false, true)
+                    }
+                    rows != null -> pickBestMovieReleaseDate(rows, baseDate)
+                    else -> null
+                }
+                val hasSource = if (dateInfo != null) {
+                    checkAnySourceAvailableCached("movie", media.id, media.displayTitle, config)
+                } else false
+                val finalUpcoming = if (dateInfo != null && !hasSource) dateInfo else null
+                val camHd = if (finalUpcoming == null && validBase && diffDaysFromTodayFR(baseDate) >= -240 && !rows.isNullOrEmpty()) {
+                    computeMovieCamHdEstimate(rows, baseDate, todayFR)
+                } else null
+                PosterBadgeInfo(upcomingRelease = finalUpcoming, camHdEstimate = camHd)
+            } else {
+                val summary = fetchTvSummaryForDates(media.id)
+                val nextEp = summary?.next_episode_to_air
+                val originCountry = summary?.origin_country ?: media.origin_country
+                val networks = summary?.networks.orEmpty()
+                val upcomingFromNext = if (nextEp != null && !nextEp.air_date.isNullOrBlank()) {
+                    val frNextIso = getFranceAirDateIso(nextEp.air_date, originCountry, networks)
+                    if (frNextIso != null && frNextIso >= todayFR) {
+                        makeNextEpisodeRelease(frNextIso, nextEp)
+                    } else null
+                } else null
+
+                if (upcomingFromNext != null) {
+                    PosterBadgeInfo(upcomingRelease = upcomingFromNext, camHdEstimate = null)
+                } else {
+                    val baseDate = (summary?.first_air_date ?: media.first_air_date)?.trim()?.take(10).orEmpty()
+                    val dateInfo = if (Regex("""^\d{4}-\d{2}-\d{2}$""").matches(baseDate)) {
+                        if (diffDaysFromTodayFR(baseDate) < -2) {
+                            makePassedRelease(baseDate, isFranceExact = true, isEstimated = false)
+                        } else {
+                            val frIso = getFranceAirDateIso(baseDate, originCountry, networks)
+                            if (frIso != null) {
+                                if (frIso > todayFR) makeUpcomingRelease(frIso, true, false)
+                                else makePassedRelease(frIso, true, false)
+                            } else null
+                        }
+                    } else null
+                    val hasSource = if (dateInfo != null) {
+                        checkAnySourceAvailableCached("tv", media.id, media.displayTitle, config)
+                    } else false
+                    PosterBadgeInfo(
+                        upcomingRelease = if (dateInfo != null && !hasSource) dateInfo else null,
+                        camHdEstimate = null
+                    )
+                }
+            }
+
+            if (posterBadgeCache.size > 600) posterBadgeCache.clear()
+            posterBadgeCache[cacheKey] = CachedBadge(System.currentTimeMillis() + 15 * 60_000L, result)
+            result
+        }
     }
 
     suspend fun sendDiscordRequest(target: RequestModalTarget, note: String): Result<Unit> =

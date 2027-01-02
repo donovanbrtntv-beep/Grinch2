@@ -78,6 +78,7 @@ fun HomeScreen(
     val home by viewModel.homeData.collectAsState()
     val history by viewModel.history.collectAsState()
     val watchlist by viewModel.watchlist.collectAsState()
+    val restoreMediaKey by viewModel.restoreMediaFocusKey.collectAsState()
 
     val heroItems = remember(home.trending) {
         home.trending.filter { !it.backdrop_path.isNullOrBlank() }.take(6)
@@ -86,7 +87,20 @@ fun HomeScreen(
 
     val heroPlayFocus = remember { FocusRequester() }
     val resumeFirstFocus = remember { FocusRequester() }
+    val restoreCardFocus = remember { FocusRequester() }
     val rowRequesters = remember { List(7) { FocusRequester() } }
+
+    LaunchedEffect(restoreMediaKey) {
+        if (restoreMediaKey == null) return@LaunchedEffect
+        delay(80L)
+        if (restoreCardFocus.safeRequestFocus()) {
+            delay(80L)
+            restoreCardFocus.safeRequestFocus()
+            viewModel.consumeRestoreMediaFocus()
+        } else {
+            viewModel.consumeRestoreMediaFocus()
+        }
+    }
 
     val sections = remember(home, viewModel) {
         listOf(
@@ -549,10 +563,19 @@ fun HomeScreen(
             } else {
                 rowRequesters[idx]
             }
+            val sectionFallbackType = when (idx) {
+                1, 2, 5 -> "movie"
+                3, 4, 6 -> "tv"
+                else -> "movie"
+            }
             MediaCarouselRow(
                 title = spec.title,
                 items = spec.items,
                 cardWidth = cardW,
+                viewModel = viewModel,
+                fallbackType = sectionFallbackType,
+                restoreMediaKey = restoreMediaKey,
+                restoreFocusRequester = restoreCardFocus,
                 firstCardFocusRequester = firstCardFr,
                 onUp = { prevRowFocus(idx).safeRequestFocus() },
                 onDown = { nextRowFocus(idx).safeRequestFocus() },

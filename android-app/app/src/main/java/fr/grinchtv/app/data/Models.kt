@@ -173,6 +173,15 @@ data class TmdbNetwork(
 )
 
 @Serializable
+data class TmdbNextEpisode(
+    val id: Int = 0,
+    val name: String = "",
+    val air_date: String? = null,
+    val episode_number: Int = 0,
+    val season_number: Int = 0
+)
+
+@Serializable
 data class TmdbMediaDetails(
     val id: Int = 0,
     val media_type: String? = null,
@@ -201,6 +210,7 @@ data class TmdbMediaDetails(
     val credits: TmdbCredits? = null,
     val created_by: List<TmdbCreator> = emptyList(),
     val networks: List<TmdbNetwork> = emptyList(),
+    val next_episode_to_air: TmdbNextEpisode? = null,
     val recommendations: TmdbMediaListWrapper? = null,
     val similar: TmdbMediaListWrapper? = null
 ) {
@@ -416,7 +426,14 @@ data class UpcomingReleaseInfo(
     val isDigital: Boolean = true,
     val isFranceExact: Boolean = true,
     val isEstimated: Boolean = false,
-    val isUnavailable: Boolean = false
+    val isUnavailable: Boolean = false,
+    val isNextEpisode: Boolean = false,
+    val episodeLabel: String = ""
+)
+
+data class PosterBadgeInfo(
+    val upcomingRelease: UpcomingReleaseInfo? = null,
+    val camHdEstimate: MovieCamHdEstimate? = null
 )
 
 data class MovieCamHdEstimate(

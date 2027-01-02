@@ -525,6 +525,8 @@ fun SearchModal(
                                 MediaPosterCard(
                                     media = m,
                                     width = null,
+                                    viewModel = viewModel,
+                                    fallbackType = m.resolvedType(),
                                     modifier = Modifier.weight(1f),
                                     badgeText = when {
                                         m.isLikelyAnime -> "ANIME"
@@ -908,12 +910,38 @@ fun MediaDetailModal(
                                                 val bannerFg = if (rel.isUnavailable) Color.White else Color(0xFFE10600)
                                                 val bannerText = when {
                                                     rel.isUnavailable -> "Pas de source"
+                                                    rel.isNextEpisode && rel.episodeLabel.isNotBlank() -> "Prochain épisode (${rel.episodeLabel}) : ${rel.fullLabel}"
+                                                    rel.isNextEpisode -> "Prochain épisode : ${rel.fullLabel}"
                                                     type == "tv" -> "Sortie France : ${rel.fullLabel}"
                                                     rel.isEstimated -> "Sortie numérique France estimée : ${rel.fullLabel}"
                                                     else -> "Sortie numérique France : ${rel.fullLabel}"
                                                 }
+                                                val openReq: () -> Unit = {
+                                                    viewModel.openRequest(
+                                                        RequestModalTarget(
+                                                            type = type,
+                                                            id = d.id,
+                                                            title = d.displayTitle,
+                                                            year = d.releaseYear,
+                                                            posterPath = d.poster_path,
+                                                            seasonNumber = if (type == "tv") selectedSeason else null,
+                                                            releaseDateFr = rel.iso
+                                                        )
+                                                    )
+                                                }
                                                 Box(
                                                     modifier = Modifier
+                                                        .then(
+                                                            if (rel.isUnavailable) {
+                                                                Modifier.tvFocusable(
+                                                                    shape = RoundedCornerShape(6.dp),
+                                                                    unfocusedBorderColor = Color(0xFF7F1D1D),
+                                                                    onClick = openReq
+                                                                )
+                                                            } else {
+                                                                Modifier
+                                                            }
+                                                        )
                                                         .background(bannerBg, RoundedCornerShape(6.dp))
                                                         .padding(horizontal = 10.dp, vertical = 5.dp)
                                                 ) {
@@ -931,19 +959,7 @@ fun MediaDetailModal(
                                                             .tvFocusable(
                                                                 shape = RoundedCornerShape(6.dp),
                                                                 unfocusedBorderColor = GrinchColors.Accent.copy(alpha = 0.6f),
-                                                                onClick = {
-                                                                    viewModel.openRequest(
-                                                                        RequestModalTarget(
-                                                                            type = type,
-                                                                            id = d.id,
-                                                                            title = d.displayTitle,
-                                                                            year = d.releaseYear,
-                                                                            posterPath = d.poster_path,
-                                                                            seasonNumber = if (type == "tv") selectedSeason else null,
-                                                                            releaseDateFr = rel.iso
-                                                                        )
-                                                                    )
-                                                                }
+                                                                onClick = openReq
                                                             )
                                                             .background(Color(0xFF1A2B16), RoundedCornerShape(6.dp))
                                                             .padding(horizontal = 10.dp, vertical = 5.dp),
@@ -952,7 +968,7 @@ fun MediaDetailModal(
                                                     ) {
                                                         Icon(Icons.Rounded.Send, contentDescription = null, tint = Color(0xFF8FD95D), modifier = Modifier.size(13.dp))
                                                         Text(
-                                                            text = "Demander l'ajout",
+                                                            text = "Faire la demande",
                                                             color = Color(0xFF8FD95D),
                                                             fontWeight = FontWeight.SemiBold,
                                                             fontSize = 11.5.sp,
@@ -1640,6 +1656,8 @@ fun MediaDetailModal(
                                 title = collectionName ?: "Dans la même saga",
                                 items = collectionParts,
                                 cardWidth = 128.dp,
+                                viewModel = viewModel,
+                                fallbackType = "movie",
                                 firstCardFocusRequester = collectionFirstFocus,
                                 onUp = {
                                     if (cast.isNotEmpty()) castFirstFocus.safeRequestFocus() else upFromCast()
@@ -1658,6 +1676,8 @@ fun MediaDetailModal(
                                 title = "Titres similaires",
                                 items = recs,
                                 cardWidth = 128.dp,
+                                viewModel = viewModel,
+                                fallbackType = type,
                                 firstCardFocusRequester = recsFirstFocus,
                                 onUp = {
                                     when {
@@ -1761,6 +1781,8 @@ fun PersonFilmographyModal(
                                 MediaPosterCard(
                                     media = m,
                                     width = null,
+                                    viewModel = viewModel,
+                                    fallbackType = m.resolvedType(),
                                     modifier = Modifier.weight(1f),
                                     onClick = {
                                         onDismiss()
@@ -2115,7 +2137,7 @@ fun RequestMediaModal(
                 .padding(22.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text("Signaler / Demander ce contenu", style = MaterialTheme.typography.titleLarge)
+            Text("Faire la demande", style = MaterialTheme.typography.titleLarge)
             Text(
                 text = "${target.title}${if (target.year.isNotBlank()) " (${target.year})" else ""}",
                 color = GrinchColors.AccentBright,
