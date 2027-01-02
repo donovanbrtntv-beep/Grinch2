@@ -69,6 +69,7 @@ import fr.grinchtv.app.ui.components.UpdateBanner
 import fr.grinchtv.app.ui.components.safeRequestFocus
 import fr.grinchtv.app.ui.players.CinemaPlayerScreen
 import fr.grinchtv.app.ui.players.LiveTvPlayerScreen
+import fr.grinchtv.app.ui.screens.BetaTvScreen
 import fr.grinchtv.app.ui.screens.CatalogScreen
 import fr.grinchtv.app.ui.screens.HomeScreen
 import fr.grinchtv.app.ui.screens.LiveTvScreen
