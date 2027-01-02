@@ -8,6 +8,7 @@ enum class AppTab(val label: String) {
     SERIES("Séries"),
     ANIMES("Animés"),
     TV("TV en direct"),
+    BETA_TV("Bêta TV"),
     TONIGHT("Ce soir"),
     WATCHLIST("Ma liste")
 }

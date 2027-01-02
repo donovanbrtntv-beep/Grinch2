@@ -128,6 +128,7 @@ fun tabIcon(tab: AppTab): ImageVector = when (tab) {
     AppTab.SERIES -> Icons.Rounded.Tv
     AppTab.ANIMES -> Icons.Rounded.AutoAwesome
     AppTab.TV -> Icons.Rounded.LiveTv
+    AppTab.BETA_TV -> Icons.Rounded.Science
     AppTab.TONIGHT -> Icons.Rounded.NightlightRound
     AppTab.WATCHLIST -> Icons.Rounded.Bookmark
 }

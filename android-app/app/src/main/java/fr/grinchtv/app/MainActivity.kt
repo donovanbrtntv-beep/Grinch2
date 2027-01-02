@@ -447,6 +447,12 @@ private fun GrinchTvNativeApp(
                         entryFocusRequester = contentEntryFocus,
                         topNavFocusRequester = topNavActiveFocus
                     )
+                    AppTab.BETA_TV -> BetaTvScreen(
+                        viewModel = viewModel,
+                        isWide = isWide,
+                        entryFocusRequester = contentEntryFocus,
+                        topNavFocusRequester = topNavActiveFocus
+                    )
                 }
             }
 
