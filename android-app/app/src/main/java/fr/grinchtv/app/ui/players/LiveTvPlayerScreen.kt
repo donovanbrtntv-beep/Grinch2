@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
@@ -176,8 +177,12 @@ fun LiveTvPlayerScreen(
 
     val activeStream = sortedStreams.getOrNull(streamIndex) ?: channel.allStreams.first()
     var liveMeasuredDelayMs by remember(activeStream.url) { mutableStateOf<Long?>(null) }
-    var qualityOptions by remember(channel.id, streamIndex, usePlatformHttp, useProxyFallback) { mutableStateOf<List<VideoQualityOption>>(emptyList()) }
-    var selectedQualityKey by remember(channel.id, streamIndex, usePlatformHttp, useProxyFallback) { mutableStateOf("auto") }
+    var allQualityTracks by remember(channel.id, streamIndex, usePlatformHttp, useProxyFallback, retryToken) { mutableStateOf<List<VideoQualityOption>>(emptyList()) }
+    var qualityOptions by remember(channel.id, streamIndex, usePlatformHttp, useProxyFallback, retryToken) { mutableStateOf<List<VideoQualityOption>>(emptyList()) }
+    var selectedQualityKey by remember(channel.id, streamIndex, usePlatformHttp, useProxyFallback, retryToken) { mutableStateOf("auto") }
+    var triedQualityKeys by remember(channel.id, streamIndex, usePlatformHttp, useProxyFallback, retryToken) { mutableStateOf<Set<String>>(emptySet()) }
+    var hasRenderedFirstFrame by remember(channel.id, streamIndex, usePlatformHttp, useProxyFallback, retryToken) { mutableStateOf(false) }
+    var qualityAttemptToken by remember(channel.id, streamIndex, usePlatformHttp, useProxyFallback, retryToken) { mutableIntStateOf(0) }
 
     val activeDelayMs = remember(activeStream.url, liveMeasuredDelayMs, delayRev) {
         liveMeasuredDelayMs ?: viewModel.getStreamDelayMs(activeStream.url)
@@ -385,9 +390,98 @@ fun LiveTvPlayerScreen(
         }
     }
 
+    fun videoFormatBaseKey(fmt: Format?): String? {
+        if (fmt == null || fmt.height <= 0) return null
+        val br = fmt.bitrate.coerceAtLeast(0)
+        return "${fmt.width}x${fmt.height}@$br"
+    }
+
+    // Step down across available adaptive HLS variants (e.g. 1080p -> 720p -> 540p -> 360p)
+    // before failing over to another HTTP engine or stream URL.
+    fun tryNextLowerQuality(failedTrackKey: String? = null): Boolean {
+        if (allQualityTracks.size <= 1) return false
+        val updatedTried = triedQualityKeys.toMutableSet()
+
+        val currentKey = failedTrackKey
+            ?: (if (selectedQualityKey != "auto") selectedQualityKey else null)
+            ?: exoPlayer.videoFormat?.let { vf ->
+                val fk = videoFormatBaseKey(vf)
+                allQualityTracks.firstOrNull {
+                    it.key == fk || it.key.startsWith("${fk}_") ||
+                        (it.height == vf.height && (vf.bitrate <= 0 || it.bitrate == vf.bitrate.coerceAtLeast(0)))
+                }?.key
+            }
+
+        if (currentKey != null) {
+            updatedTried.add(currentKey)
+            val curIdx = allQualityTracks.indexOfFirst { it.key == currentKey }
+            // Only step DOWN (skip variants strictly higher than the failed one)
+            if (curIdx > 0) {
+                for (i in 0 until curIdx) {
+                    updatedTried.add(allQualityTracks[i].key)
+                }
+            }
+        } else {
+            // Auto never picked a decodable format: mark the top variant tried to begin stepping down
+            updatedTried.add(allQualityTracks.first().key)
+        }
+
+        val next = allQualityTracks.firstOrNull { it.key !in updatedTried } ?: return false
+
+        triedQualityKeys = updatedTried
+        selectedQualityKey = next.key
+        isBuffering = true
+        streamError = null
+        failoverMessage = "Test qualité ${next.label}…"
+        qualityAttemptToken++
+
+        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+            .buildUpon()
+            .setOverrideForType(TrackSelectionOverride(next.group, next.trackIndex))
+            .build()
+
+        if (exoPlayer.playbackState == Player.STATE_IDLE || exoPlayer.playerError != null) {
+            exoPlayer.prepare()
+        } else if (!exoPlayer.currentTimeline.isEmpty) {
+            // Flush stuck non-IDR buffer so ExoPlayer immediately fetches segments of the lower variant
+            exoPlayer.seekToDefaultPosition()
+        }
+        exoPlayer.playWhenReady = true
+        return true
+    }
+
+    // Per-quality watchdog: catches silent broken variants (e.g. HTTP 200 segments with no SPS/PPS/IDR)
+    // that never trigger onPlayerError and would otherwise stay stuck in STATE_BUFFERING forever.
+    LaunchedEffect(
+        channel.id,
+        streamIndex,
+        usePlatformHttp,
+        useProxyFallback,
+        retryToken,
+        qualityAttemptToken,
+        allQualityTracks.size
+    ) {
+        if (allQualityTracks.size <= 1 || streamError != null) return@LaunchedEffect
+        val isInitialAuto = triedQualityKeys.isEmpty() && selectedQualityKey == "auto"
+        delay(if (isInitialAuto) 7_000L else 6_000L)
+        if (streamError != null || !exoPlayer.playWhenReady) return@LaunchedEffect
+        val stalled = if (!hasRenderedFirstFrame) {
+            true
+        } else {
+            exoPlayer.playbackState != Player.STATE_READY || !exoPlayer.isPlaying
+        }
+        if (stalled) {
+            if (!tryNextLowerQuality()) {
+                advanceToNextStream("Flux ${streamIndex + 1} indisponible", StreamFailureKind.TIMEOUT)
+            }
+        }
+    }
+
     // Watchdog timeout increased to 24s direct / 30s via proxy so slower live streams aren't killed prematurely on Mi Box
     LaunchedEffect(channel.id, streamIndex, usePlatformHttp, useProxyFallback, retryToken) {
         delay(if (useProxyFallback) 30_000L else 24_000L)
+        // While an adaptive stream is actively stepping down through untried qualities, let the per-quality watchdog finish first
+        if (allQualityTracks.size > 1 && !hasRenderedFirstFrame) return@LaunchedEffect
         if (streamError == null && (exoPlayer.playbackState != Player.STATE_READY || !exoPlayer.isPlaying)) {
             if (exoPlayer.playWhenReady) {
                 advanceToNextStream("Flux ${streamIndex + 1} trop lent", StreamFailureKind.TIMEOUT)
@@ -434,18 +528,30 @@ fun LiveTvPlayerScreen(
             .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
             .build()
         val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                hasRenderedFirstFrame = true
+                isBuffering = false
+                streamError = null
+                failoverMessage = null
+                viewModel.recordStreamHealthy(activeStream.url)
+            }
+
             override fun onPlaybackStateChanged(state: Int) {
                 when (state) {
                     Player.STATE_BUFFERING -> isBuffering = true
                     Player.STATE_READY -> {
-                        isBuffering = false
-                        streamError = null
-                        failoverMessage = null
-                        viewModel.recordStreamHealthy(activeStream.url)
+                        if (hasRenderedFirstFrame || allQualityTracks.size <= 1) {
+                            isBuffering = false
+                            streamError = null
+                            failoverMessage = null
+                            viewModel.recordStreamHealthy(activeStream.url)
+                        }
                     }
                     Player.STATE_ENDED -> {
                         isBuffering = false
-                        advanceToNextStream("Flux ${streamIndex + 1} interrompu", StreamFailureKind.HTTP_HARD)
+                        if (!tryNextLowerQuality()) {
+                            advanceToNextStream("Flux ${streamIndex + 1} interrompu", StreamFailureKind.HTTP_HARD)
+                        }
                     }
                     else -> {}
                 }
@@ -453,6 +559,7 @@ fun LiveTvPlayerScreen(
 
             override fun onTracksChanged(tracks: Tracks) {
                 val parsed = mutableListOf<VideoQualityOption>()
+                val seenKeys = mutableSetOf<String>()
                 for (gIdx in 0 until tracks.groups.size) {
                     val tg = tracks.groups[gIdx]
                     if (tg.type != C.TRACK_TYPE_VIDEO) continue
@@ -462,11 +569,13 @@ fun LiveTvPlayerScreen(
                         val h = fmt.height
                         if (h <= 0) continue
                         val br = fmt.bitrate.coerceAtLeast(0)
+                        val baseKey = "${fmt.width}x${h}@$br"
+                        val key = if (seenKeys.add(baseKey)) baseKey else "${baseKey}_${gIdx}_$tIdx"
                         val label = "${h}p"
                         val mbps = if (br > 0) String.format(java.util.Locale.US, "%.1f Mbps", br / 1_000_000.0) else "Adaptatif"
                         parsed.add(
                             VideoQualityOption(
-                                key = "$gIdx:$tIdx",
+                                key = key,
                                 label = label,
                                 subLabel = if (fmt.width > 0) "${fmt.width}×$h · $mbps" else mbps,
                                 height = h,
@@ -477,10 +586,14 @@ fun LiveTvPlayerScreen(
                         )
                     }
                 }
-                val deduped = parsed
-                    .sortedWith(compareByDescending<VideoQualityOption> { it.height }.thenByDescending { it.bitrate })
-                    .distinctBy { it.label }
-                qualityOptions = deduped
+                val sortedAll = parsed.sortedWith(
+                    compareByDescending<VideoQualityOption> { it.height }.thenByDescending { it.bitrate }
+                )
+                // Preserve the full adaptive variant list even after applying a TrackSelectionOverride
+                if (sortedAll.size >= allQualityTracks.size) {
+                    allQualityTracks = sortedAll
+                    qualityOptions = sortedAll.distinctBy { it.label }
+                }
             }
 
             override fun onIsPlayingChanged(playing: Boolean) {
@@ -489,6 +602,7 @@ fun LiveTvPlayerScreen(
 
             override fun onPlayerError(error: PlaybackException) {
                 isBuffering = false
+                if (tryNextLowerQuality()) return
                 val cause = error.cause
                 val kind = when {
                     cause is HttpDataSource.InvalidResponseCodeException -> when {
@@ -853,7 +967,9 @@ fun LiveTvPlayerScreen(
                             )
                             if (qualityOptions.isNotEmpty()) {
                                 val curLabel = if (selectedQualityKey == "auto") "Auto" else {
-                                    qualityOptions.firstOrNull { it.key == selectedQualityKey }?.label ?: "Auto"
+                                    allQualityTracks.firstOrNull { it.key == selectedQualityKey }?.label
+                                        ?: qualityOptions.firstOrNull { it.key == selectedQualityKey }?.label
+                                        ?: "Auto"
                                 }
                                 HudButton(
                                     icon = Icons.Rounded.Tune,
@@ -1014,11 +1130,20 @@ fun LiveTvPlayerScreen(
                                         focusedScale = 1.02f,
                                         unfocusedBorderColor = if (active) GrinchColors.AccentBright else GrinchColors.Border,
                                         onClick = {
+                                            triedQualityKeys = emptySet()
                                             selectedQualityKey = "auto"
+                                            failoverMessage = null
+                                            streamError = null
+                                            isBuffering = !hasRenderedFirstFrame || exoPlayer.playbackState != Player.STATE_READY
+                                            qualityAttemptToken++
                                             exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
                                                 .buildUpon()
                                                 .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
                                                 .build()
+                                            if (exoPlayer.playbackState == Player.STATE_IDLE || exoPlayer.playerError != null) {
+                                                exoPlayer.prepare()
+                                            }
+                                            exoPlayer.playWhenReady = true
                                             qualityDrawerOpen = false
                                             bumpOverlay()
                                         }
@@ -1038,7 +1163,8 @@ fun LiveTvPlayerScreen(
                             }
                         }
                         items(qualityOptions, key = { it.key }) { opt ->
-                            val active = selectedQualityKey == opt.key
+                            val selectedLabel = allQualityTracks.firstOrNull { it.key == selectedQualityKey }?.label
+                            val active = selectedQualityKey == opt.key || (selectedQualityKey != "auto" && selectedLabel == opt.label)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1048,11 +1174,20 @@ fun LiveTvPlayerScreen(
                                         focusedScale = 1.02f,
                                         unfocusedBorderColor = if (active) GrinchColors.AccentBright else GrinchColors.Border,
                                         onClick = {
+                                            triedQualityKeys = emptySet()
                                             selectedQualityKey = opt.key
+                                            failoverMessage = null
+                                            streamError = null
+                                            isBuffering = !hasRenderedFirstFrame || exoPlayer.playbackState != Player.STATE_READY
+                                            qualityAttemptToken++
                                             exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
                                                 .buildUpon()
                                                 .setOverrideForType(TrackSelectionOverride(opt.group, opt.trackIndex))
                                                 .build()
+                                            if (exoPlayer.playbackState == Player.STATE_IDLE || exoPlayer.playerError != null) {
+                                                exoPlayer.prepare()
+                                            }
+                                            exoPlayer.playWhenReady = true
                                             qualityDrawerOpen = false
                                             bumpOverlay()
                                         }
