@@ -174,6 +174,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _tvFavorites = MutableStateFlow(store.loadTvFavorites())
     val tvFavorites: StateFlow<List<String>> = _tvFavorites.asStateFlow()
 
+    private val _searchHistory = MutableStateFlow(store.loadSearchHistory())
+    val searchHistory: StateFlow<List<String>> = _searchHistory.asStateFlow()
+
     private val _watchedEpisodes = MutableStateFlow(store.loadWatchedEpisodes())
     val watchedEpisodes: StateFlow<Map<Int, List<String>>> = _watchedEpisodes.asStateFlow()
 
@@ -691,6 +694,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 old.forEach { firebase.deleteHistoryItem(s, it.type, it.id) }
             }
         }
+    }
+
+    fun addSearchHistory(rawQuery: String) {
+        val clean = rawQuery.trim()
+        if (clean.length < 2) return
+        val next = (listOf(clean) + _searchHistory.value.filterNot { it.equals(clean, ignoreCase = true) }).take(12)
+        _searchHistory.value = next
+        store.saveSearchHistory(next)
+    }
+
+    fun removeSearchHistoryItem(rawQuery: String) {
+        val next = _searchHistory.value.filterNot { it.equals(rawQuery.trim(), ignoreCase = true) }
+        _searchHistory.value = next
+        store.saveSearchHistory(next)
+    }
+
+    fun clearSearchHistory() {
+        _searchHistory.value = emptyList()
+        store.saveSearchHistory(emptyList())
     }
 
     private fun addToHistory(target: PlaybackTarget) {

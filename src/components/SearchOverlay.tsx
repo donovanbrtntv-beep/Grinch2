@@ -1,8 +1,32 @@
-import { Loader2, Play, Search, Tv, X } from 'lucide-react';
+import { History, Loader2, Play, Search, Trash2, Tv, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { searchMulti } from '../lib/tmdb';
 import type { IptvChannel, MediaType, TmdbMedia } from '../types';
 import { MediaCard } from './MediaCard';
+
+const SEARCH_HISTORY_KEY = 'grinchtv_search_history';
+const MAX_SEARCH_HISTORY = 12;
+
+function loadSearchHistory(): string[] {
+  try {
+    const raw = localStorage.getItem(SEARCH_HISTORY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((x): x is string => typeof x === 'string' && x.trim().length >= 2).slice(0, MAX_SEARCH_HISTORY)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function persistSearchHistory(items: string[]) {
+  try {
+    localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(items.slice(0, MAX_SEARCH_HISTORY)));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 interface SearchOverlayProps {
   open: boolean;
@@ -25,7 +49,34 @@ export function SearchOverlay({
   const [results, setResults] = useState<TmdbMedia[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [history, setHistory] = useState<string[]>(() => loadSearchHistory());
   const inputRef = useRef<HTMLInputElement>(null);
+
+  const addHistory = (raw: string) => {
+    const clean = raw.trim();
+    if (clean.length < 2) return;
+    setHistory((prev) => {
+      const next = [clean, ...prev.filter((item) => item.toLowerCase() !== clean.toLowerCase())].slice(
+        0,
+        MAX_SEARCH_HISTORY
+      );
+      persistSearchHistory(next);
+      return next;
+    });
+  };
+
+  const removeHistoryItem = (term: string) => {
+    setHistory((prev) => {
+      const next = prev.filter((item) => item.toLowerCase() !== term.toLowerCase());
+      persistSearchHistory(next);
+      return next;
+    });
+  };
+
+  const clearHistory = () => {
+    setHistory([]);
+    persistSearchHistory([]);
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -117,13 +168,27 @@ export function SearchOverlay({
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter' || e.key === 'Select' || e.keyCode === 13 || e.keyCode === 23) {
-                // User pressed OK/Enter on the search input: explicitly request keyboard focus
-                e.currentTarget.focus();
+                // User pressed OK/Enter on the search input: explicitly request keyboard focus and save query
+                if (query.trim().length >= 2) {
+                  addHistory(query);
+                } else {
+                  e.currentTarget.focus();
+                }
               }
             }}
             placeholder="Rechercher un film, une série ou une chaîne TV..."
             className="flex-1 bg-transparent text-lg sm:text-xl text-[#f3f5f1] placeholder:text-[#707a6f] focus:outline-none"
           />
+          {query && (
+            <button
+              type="button"
+              onClick={resetSearch}
+              aria-label="Effacer la saisie"
+              className="h-9 px-2.5 rounded-lg border border-[#1f271f] text-xs font-medium text-[#9aa39a] hover:bg-[#151b15] hover:text-[#f3f5f1] flex items-center gap-1 shrink-0 transition-colors"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
           {loading && <Loader2 className="h-5 w-5 text-[#65c429] animate-spin shrink-0" />}
           <button
             type="button"
@@ -136,7 +201,54 @@ export function SearchOverlay({
         </div>
 
         <div className="flex-1 overflow-y-auto space-y-8 pb-8">
-          {query.trim().length < 2 && (
+          {query.trim().length < 2 && history.length > 0 && (
+            <section className="space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-sm font-semibold text-[#d7dfd6]">
+                  <History className="h-4 w-4 text-[#65c429]" />
+                  <span>Recherches récentes</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={clearHistory}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#d9383a]/40 bg-[#d9383a]/10 px-3 py-1.5 text-xs font-semibold text-[#f27c7e] hover:bg-[#d9383a]/20 transition-colors"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>Effacer</span>
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {history.map((term) => (
+                  <div
+                    key={term}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#242e24] bg-[#101510] pl-3 pr-1.5 py-1.5 text-sm text-[#e4eae3] hover:border-[#65c429]/50 transition-colors"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQuery(term);
+                        addHistory(term);
+                      }}
+                      className="inline-flex items-center gap-1.5 text-left"
+                    >
+                      <History className="h-3.5 w-3.5 text-[#707a6f] shrink-0" />
+                      <span className="max-w-[220px] truncate">{term}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => removeHistoryItem(term)}
+                      aria-label={`Supprimer ${term}`}
+                      className="rounded p-0.5 text-[#707a6f] hover:text-[#f3f5f1] hover:bg-[#1f271f] transition-colors"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {query.trim().length < 2 && history.length === 0 && (
             <div className="py-16 text-center text-[#9aa39a] space-y-2">
               <p className="text-base font-medium text-[#d7dfd6]">
                 Explorez tout le catalogue TMDB et vos chaînes en direct
@@ -164,6 +276,7 @@ export function SearchOverlay({
                     key={ch.id}
                     type="button"
                     onClick={() => {
+                      addHistory(query);
                       resetSearch();
                       onPlayChannel(ch);
                       onClose();
@@ -204,11 +317,13 @@ export function SearchOverlay({
                     key={`${item.media_type}-${item.id}`}
                     item={item}
                     onSelect={(type, id) => {
+                      addHistory(query);
                       resetSearch();
                       onClose();
                       onSelectMedia(type, id);
                     }}
                     onQuickPlay={(m, type) => {
+                      addHistory(query);
                       resetSearch();
                       onClose();
                       onQuickPlayMedia(m, type);

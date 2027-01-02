@@ -38,7 +38,9 @@ import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Person
@@ -357,6 +359,7 @@ fun NativeInputField(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SearchModal(
     viewModel: MainViewModel,
@@ -366,9 +369,13 @@ fun SearchModal(
     val context = LocalContext.current
     val isTv = remember(forceTvInput) { isTvDevice(context) || forceTvInput }
     val channels by viewModel.channels.collectAsState()
+    val searchHistory by viewModel.searchHistory.collectAsState()
     var query by remember { mutableStateOf("") }
     var mediaResults by remember { mutableStateOf<List<TmdbMedia>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
+    val inputContainerFocus = remember { FocusRequester() }
+    val firstHistoryChipFocus = remember { FocusRequester() }
+    val clearHistoryFocus = remember { FocusRequester() }
 
     val channelMatches = remember(query, channels) {
         val q = query.trim().lowercase()
@@ -418,13 +425,25 @@ fun SearchModal(
                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Retour", tint = GrinchColors.TextPrimary)
                 }
 
-                Box(modifier = Modifier.weight(1f)) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .tvSectionBoundary(
+                            onDown = {
+                                if (query.trim().length < 2 && searchHistory.isNotEmpty()) {
+                                    firstHistoryChipFocus.safeRequestFocus()
+                                } else false
+                            }
+                        )
+                ) {
                     NativeInputField(
                         value = query,
                         onValueChange = { query = it },
                         placeholder = if (isTv) "Appuyez sur OK pour rechercher un film, série, anime ou chaîne…" else "Rechercher un film, série, anime ou chaîne TV…",
                         imeAction = ImeAction.Search,
-                        isTv = isTv
+                        onImeAction = { viewModel.addSearchHistory(query) },
+                        isTv = isTv,
+                        containerFocusRequester = inputContainerFocus
                     )
                 }
 
@@ -441,14 +460,141 @@ fun SearchModal(
             }
 
             if (query.trim().length < 2) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Rounded.Search, contentDescription = null, tint = GrinchColors.TextMuted, modifier = Modifier.size(44.dp))
-                        Text(
-                            text = if (isTv) "Sélectionnez la barre ci-dessus et appuyez sur OK pour ouvrir le clavier." else "Tapez au moins 2 caractères pour rechercher.",
-                            color = GrinchColors.TextSecondary,
-                            fontSize = 14.sp
-                        )
+                if (searchHistory.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(top = 2.dp, bottom = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.History,
+                                    contentDescription = null,
+                                    tint = GrinchColors.AccentBright,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Recherches récentes",
+                                    color = GrinchColors.TextPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .tvSectionBoundary(
+                                        onUp = { inputContainerFocus.safeRequestFocus() },
+                                        onDown = { firstHistoryChipFocus.safeRequestFocus() }
+                                    )
+                                    .tvFocusable(
+                                        shape = RoundedCornerShape(8.dp),
+                                        focusRequester = clearHistoryFocus,
+                                        unfocusedBorderColor = GrinchColors.Danger.copy(alpha = 0.45f),
+                                        onClick = { viewModel.clearSearchHistory() }
+                                    )
+                                    .background(GrinchColors.Danger.copy(alpha = 0.14f), RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.DeleteOutline,
+                                    contentDescription = null,
+                                    tint = GrinchColors.Danger,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = "Effacer",
+                                    color = GrinchColors.Danger,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+
+                        TvFlowChipGroup(
+                            items = searchHistory,
+                            firstChipFocusRequester = firstHistoryChipFocus,
+                            horizontalSpacing = 8.dp,
+                            verticalSpacing = 8.dp,
+                            onUp = { clearHistoryFocus.safeRequestFocus() }
+                        ) { _, term, fr ->
+                            Row(
+                                modifier = Modifier
+                                    .tvFocusable(
+                                        shape = RoundedCornerShape(8.dp),
+                                        focusRequester = fr,
+                                        unfocusedBorderColor = GrinchColors.BorderLight,
+                                        onLongClick = { viewModel.removeSearchHistoryItem(term) },
+                                        onClick = {
+                                            query = term
+                                            viewModel.addSearchHistory(term)
+                                        }
+                                    )
+                                    .background(GrinchColors.SurfaceElevated, RoundedCornerShape(8.dp))
+                                    .padding(start = 12.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.History,
+                                    contentDescription = null,
+                                    tint = GrinchColors.TextMuted,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = term,
+                                    color = GrinchColors.TextPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable { viewModel.removeSearchHistoryItem(term) }
+                                        .padding(2.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Close,
+                                        contentDescription = "Supprimer $term",
+                                        tint = GrinchColors.TextMuted,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (isTv) {
+                            Text(
+                                text = "OK : relancer · Appui long : supprimer une recherche",
+                                color = GrinchColors.TextMuted,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                } else {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Rounded.Search, contentDescription = null, tint = GrinchColors.TextMuted, modifier = Modifier.size(44.dp))
+                            Text(
+                                text = if (isTv) "Sélectionnez la barre ci-dessus et appuyez sur OK pour ouvrir le clavier." else "Tapez au moins 2 caractères pour rechercher.",
+                                color = GrinchColors.TextSecondary,
+                                fontSize = 14.sp
+                            )
+                        }
                     }
                 }
             } else {
@@ -480,6 +626,7 @@ fun SearchModal(
                                         logoUrl = viewModel.getChannelLogo(ch),
                                         fallbackLogoUrl = viewModel.getChannelFallbackLogo(ch),
                                         onClick = {
+                                            viewModel.addSearchHistory(query)
                                             viewModel.closeSearch()
                                             viewModel.selectChannel(ch, openFullscreen = true)
                                         }
@@ -533,7 +680,10 @@ fun SearchModal(
                                         m.resolvedType() == "tv" -> "SÉRIE"
                                         else -> "FILM"
                                     },
-                                    onClick = { viewModel.openDetail(m.resolvedType(), m.id) }
+                                    onClick = {
+                                        viewModel.addSearchHistory(query)
+                                        viewModel.openDetail(m.resolvedType(), m.id)
+                                    }
                                 )
                             }
                             repeat((4 - rowItems.size).coerceAtLeast(0)) {

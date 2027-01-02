@@ -25,6 +25,9 @@ class LocalStore(context: Context) {
     fun loadTvFavorites(): List<String> = readJson("tv_favorites", emptyList())
     fun saveTvFavorites(ids: List<String>) = writeJson("tv_favorites", ids.distinct().take(200))
 
+    fun loadSearchHistory(): List<String> = readJson("search_history", emptyList())
+    fun saveSearchHistory(items: List<String>) = writeJson("search_history", items.take(12))
+
     fun loadWatchedEpisodes(): Map<Int, List<String>> = readJson("watched_episodes", emptyMap())
     fun saveWatchedEpisodes(map: Map<Int, List<String>>) = writeJson("watched_episodes", map)
 
