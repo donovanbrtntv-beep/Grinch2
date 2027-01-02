@@ -310,7 +310,7 @@ object StreamExtractor {
         config: StreamConfig,
         cookies: String? = null,
         userAgent: String = DESKTOP_UA,
-        maxCandidates: Int = 30
+        maxCandidates: Int = 50
     ): List<ExtractedStream> = withContext(Dispatchers.IO) {
         when (source) {
             PlayerSource.MOVIEZ -> extractMoviez(target, config.moviezBaseUrl, userAgent)
@@ -934,6 +934,54 @@ object StreamExtractor {
                     embedCandidates.add(HosterCandidate(u, playerHint, qual, normLang, host.ifBlank { playerHint }))
                 }
             }
+            // Recursive fallback scan for any other nested link arrays/objects (players, sources, embeds, vf/vostfr, etc.)
+            if (root != null) {
+                scanJsonForEmbedUrls(root, target.lang.uppercase(Locale.US)) { foundUrl, keyHint, langHint ->
+                    if (!seenUrls.add(foundUrl)) return@scanJsonForEmbedUrls
+                    if (isUsefulVideoUrl(foundUrl)) {
+                        directStreams.add(
+                            ExtractedStream(
+                                url = foundUrl,
+                                isHls = isHlsUrl(foundUrl),
+                                headers = mapOf("User-Agent" to ua, "Referer" to "https://movix.taxi/"),
+                                label = "Movix · Direct ($langHint)",
+                                hoster = "Direct",
+                                quality = "HD",
+                                language = langHint
+                            )
+                        )
+                    } else {
+                        val host = foundUrl.toHttpUrlOrNull()?.host.orEmpty()
+                        embedCandidates.add(HosterCandidate(foundUrl, keyHint.ifBlank { host }, "HD", langHint, host.ifBlank { keyHint }))
+                    }
+                }
+            }
+        }
+
+        // Also run recursive scan on /api/links JSON in case links sit under non-standard keys
+        linksDef.await()?.let { raw ->
+            val root = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return@let
+            if (target.type == "movie") {
+                scanJsonForEmbedUrls(root, target.lang.uppercase(Locale.US)) { foundUrl, keyHint, langHint ->
+                    if (!seenUrls.add(foundUrl)) return@scanJsonForEmbedUrls
+                    if (isUsefulVideoUrl(foundUrl)) {
+                        directStreams.add(
+                            ExtractedStream(
+                                url = foundUrl,
+                                isHls = isHlsUrl(foundUrl),
+                                headers = mapOf("User-Agent" to ua, "Referer" to "https://movix.taxi/"),
+                                label = "Movix · Direct ($langHint)",
+                                hoster = "Direct",
+                                quality = "HD",
+                                language = langHint
+                            )
+                        )
+                    } else {
+                        val host = foundUrl.toHttpUrlOrNull()?.host.orEmpty()
+                        embedCandidates.add(HosterCandidate(foundUrl, keyHint.ifBlank { host }, "HD", langHint, host.ifBlank { keyHint }))
+                    }
+                }
+            }
         }
 
         val extractedEmbeds = extractCandidatesParallel(
@@ -941,7 +989,7 @@ object StreamExtractor {
             prefix = "Movix",
             preferredLang = target.lang,
             ua = ua,
-            maxCandidates = (maxCandidates - directStreams.size).coerceAtLeast(16)
+            maxCandidates = (maxCandidates - directStreams.size).coerceAtLeast(24)
         )
         (directStreams + extractedEmbeds).distinctBy { it.url }.take(maxCandidates)
     }
@@ -1176,7 +1224,7 @@ object StreamExtractor {
                 compareBy<HosterCandidate> { if (langMatchesPref(it.language, preferredLang)) 0 else 1 }
                     .thenBy { hosterRank(it.player, it.url) }
             )
-            .take(maxCandidates.coerceAtLeast(24).coerceAtMost(40))
+            .take(maxCandidates.coerceAtLeast(30).coerceAtMost(50))
 
         val sem = Semaphore(6)
         val resolved = sorted.map { cand ->
@@ -1711,10 +1759,69 @@ object StreamExtractor {
     }
 
     private fun normalizeCandidateUrl(raw: String): String {
-        val cleaned = cleanUrl(raw)
+        var cleaned = cleanUrl(raw)
+        if (cleaned.startsWith("http%3A", true) || cleaned.startsWith("https%3A", true)) {
+            cleaned = runCatching { java.net.URLDecoder.decode(cleaned, "UTF-8") }.getOrDefault(cleaned)
+        }
         return when {
             cleaned.startsWith("//") -> "https:$cleaned"
             else -> cleaned
+        }
+    }
+
+    private fun isIgnoredMetaUrl(url: String): Boolean {
+        val low = url.lowercase(Locale.US)
+        val ignoredHints = listOf(
+            "image.tmdb.org", "themoviedb.org", "imdb.com", "youtube.com", "youtu.be",
+            "twitter.com", "x.com/", "facebook.com", "instagram.com", "tiktok.com",
+            "discord.", "github.com", "google.com", "googleapis.com", "gstatic.com",
+            "fonts.", "jsdelivr.net", "cdnjs.cloudflare.com", "unpkg.com", "jquery",
+            "bootstrap", "w3.org", "schema.org", "movix.taxi", "movix.fun", "gravatar.com"
+        )
+        if (ignoredHints.any { low.contains(it) }) return true
+        return badUrlHints.any { low.contains(it) }
+    }
+
+    private fun scanJsonForEmbedUrls(
+        element: kotlinx.serialization.json.JsonElement,
+        langHint: String,
+        keyHint: String = "",
+        depth: Int = 0,
+        onFound: (url: String, keyHint: String, langHint: String) -> Unit
+    ) {
+        if (depth > 6) return
+        when (element) {
+            is JsonPrimitive -> {
+                if (!element.isString) return
+                val u = normalizeCandidateUrl(element.content)
+                if ((u.startsWith("http://") || u.startsWith("https://")) && !isIgnoredMetaUrl(u)) {
+                    onFound(u, keyHint, langHint)
+                }
+            }
+            is JsonArray -> element.forEach { child ->
+                scanJsonForEmbedUrls(child, langHint, keyHint, depth + 1, onFound)
+            }
+            is JsonObject -> {
+                val objLang = (element["language"] as? JsonPrimitive)?.content
+                    ?: (element["lang"] as? JsonPrimitive)?.content
+                val nextLangBase = if (!objLang.isNullOrBlank()) normalizeLangLabel(objLang, langHint) else langHint
+                val objPlayer = (element["player"] as? JsonPrimitive)?.content
+                    ?: (element["hoster"] as? JsonPrimitive)?.content
+                    ?: (element["name"] as? JsonPrimitive)?.content
+                for ((k, v) in element) {
+                    val kl = k.lowercase(Locale.US)
+                    if (kl in setOf("poster_path", "backdrop_path", "profile_path", "logo_path", "still_path", "homepage", "trailer")) continue
+                    val nextLang = when {
+                        kl.contains("vost") || kl == "vo" -> "VOSTFR"
+                        kl.contains("vff") -> "VFF"
+                        kl.contains("vfq") -> "VFQ"
+                        kl.contains("multi") -> "MULTI"
+                        kl == "vf" || kl.contains("french") -> "VF"
+                        else -> nextLangBase
+                    }
+                    scanJsonForEmbedUrls(v, nextLang, objPlayer ?: k, depth + 1, onFound)
+                }
+            }
         }
     }
 
@@ -1783,10 +1890,14 @@ object StreamExtractor {
         )
         val candidates = mutableListOf<HosterCandidate>()
         val seenUrls = HashSet<String>()
+        val rawScriptUrlRe = Regex("""["']((?:https?:)?//[^"'\s<>]{12,})["']""", RegexOption.IGNORE_CASE)
 
-        fun addCandidate(rawUrl: String, player: String, lang: String) {
+        fun addCandidate(rawUrl: String, player: String, lang: String, sourcePageUrl: String = "") {
             val u = normalizeCandidateUrl(rawUrl)
-            if (!u.startsWith("http") || u.contains("frembed.", ignoreCase = true) || !seenUrls.add(u)) return
+            if (!u.startsWith("http") || u == sourcePageUrl || isIgnoredMetaUrl(u)) return
+            val low = u.lowercase(Locale.US)
+            if (low.contains("frembed.") && !low.contains("redirect") && !low.contains("url=") && !low.contains("link=")) return
+            if (!seenUrls.add(u)) return
             val host = u.toHttpUrlOrNull()?.host.orEmpty()
             candidates.add(
                 HosterCandidate(
@@ -1800,37 +1911,22 @@ object StreamExtractor {
         }
 
         for (base in bases) {
-            val apiUrl = if (target.type == "movie") {
-                "$base/api/films?id=${target.id}"
+            val apiPaths = if (target.type == "movie") {
+                listOf("$base/api/films?id=${target.id}", "$base/api/film/${target.id}")
             } else {
-                "$base/api/series?id=${target.id}&sa=$s&epi=$e"
+                listOf("$base/api/series?id=${target.id}&sa=$s&epi=$e", "$base/api/serie/${target.id}/$s/$e")
             }
-            val apiRaw = httpGet(apiUrl, mapOf("Referer" to "$base/", "Accept" to "application/json", "User-Agent" to ua))
-            if (!apiRaw.isNullOrBlank() && apiRaw.trimStart().startsWith("{")) {
-                val root = runCatching { json.parseToJsonElement(apiRaw) as? JsonObject }.getOrNull()
-                if (root != null) {
-                    fun scanObj(obj: JsonObject, langHint: String) {
-                        for ((k, v) in obj) {
-                            when (v) {
-                                is JsonPrimitive -> {
-                                    val txt = v.content.trim()
-                                    if (txt.startsWith("http") || txt.startsWith("//")) {
-                                        addCandidate(txt, k, langHint)
-                                    }
-                                }
-                                is JsonObject -> scanObj(v, if (k.contains("vost", true)) "VOSTFR" else if (k.contains("vf", true)) "VF" else langHint)
-                                is JsonArray -> v.forEach { el ->
-                                    when (el) {
-                                        is JsonPrimitive -> addCandidate(el.content, k, langHint)
-                                        is JsonObject -> scanObj(el, langHint)
-                                        else -> {}
-                                    }
-                                }
-                                else -> {}
-                            }
+            for (apiUrl in apiPaths) {
+                val apiRaw = httpGet(apiUrl, mapOf("Referer" to "$base/", "Accept" to "application/json", "User-Agent" to ua))
+                    ?.trimStart()
+                    ?: continue
+                if (apiRaw.startsWith("{") || apiRaw.startsWith("[")) {
+                    val el = runCatching { json.parseToJsonElement(apiRaw) }.getOrNull()
+                    if (el != null) {
+                        scanJsonForEmbedUrls(el, target.lang.uppercase(Locale.US)) { foundUrl, keyHint, langHint ->
+                            addCandidate(foundUrl, keyHint, langHint, apiUrl)
                         }
                     }
-                    scanObj(root, target.lang.uppercase(Locale.US))
                 }
             }
 
@@ -1841,8 +1937,14 @@ object StreamExtractor {
             }
             val html = httpGet(pageUrl, mapOf("Referer" to "$base/", "User-Agent" to ua))
             if (!html.isNullOrBlank()) {
-                iframeSrcRe.findAll(html).forEach { addCandidate(it.groupValues[1], "", target.lang.uppercase(Locale.US)) }
-                dataLinkAttrRe.findAll(html).forEach { addCandidate(it.groupValues[1], "", target.lang.uppercase(Locale.US)) }
+                val normHtml = html.replace("\\/", "/")
+                iframeSrcRe.findAll(normHtml).forEach { addCandidate(it.groupValues[1], "", target.lang.uppercase(Locale.US), pageUrl) }
+                dataLinkAttrRe.findAll(normHtml).forEach { addCandidate(it.groupValues[1], "", target.lang.uppercase(Locale.US), pageUrl) }
+                if (candidates.isEmpty()) {
+                    rawScriptUrlRe.findAll(normHtml).forEach { m ->
+                        addCandidate(m.groupValues[1], "", target.lang.uppercase(Locale.US), pageUrl)
+                    }
+                }
             }
             if (candidates.isNotEmpty()) break
         }
