@@ -323,6 +323,7 @@ object StreamExtractor {
             PlayerSource.WIFLIX -> extractWiflix(target, userAgent, maxCandidates)
             PlayerSource.FRENCHSTREAM -> extractFrenchStream(target, userAgent, maxCandidates)
             PlayerSource.FREMBED -> extractFrembed(target, userAgent, maxCandidates)
+            PlayerSource.WAVEWATCH -> extractWaveWatch(target, userAgent, maxCandidates)
         }
     }
 
@@ -2054,6 +2055,114 @@ object StreamExtractor {
         }.awaitAll().filterNotNull()
 
         resolved.distinctBy { it.url }.take(maxCandidates)
+    }
+
+    // ==================== WAVEWATCH (playix7 + playix3 ?api=custom-sources) ====================
+
+    private suspend fun extractWaveWatch(
+        target: PlaybackTarget,
+        ua: String,
+        maxCandidates: Int
+    ): List<ExtractedStream> = coroutineScope {
+        val s = target.season.coerceAtLeast(1)
+        val e = target.episode.coerceAtLeast(1)
+        val query = if (target.type == "movie") {
+            "api=custom-sources&type=movie&id=${target.id}"
+        } else {
+            "api=custom-sources&type=tv&id=${target.id}&s=$s&e=$e"
+        }
+        val endpoints = listOf(
+            "https://apis.wavewatch.bond/playix7.php?$query",
+            "https://apis.wavewatch.bond/playix3.php?$query"
+        )
+        val reqHeaders = mapOf(
+            "User-Agent" to ua,
+            "Referer" to "https://wavewatch.bond/",
+            "Accept" to "application/json"
+        )
+
+        val responses = endpoints.map { apiUrl ->
+            async(Dispatchers.IO) {
+                httpGet(apiUrl, reqHeaders)
+            }
+        }.awaitAll().filterNotNull()
+
+        val directStreams = mutableListOf<ExtractedStream>()
+        val embedCandidates = mutableListOf<HosterCandidate>()
+        val seenUrls = HashSet<String>()
+
+        fun JsonObject.optStr(key: String): String {
+            val prim = this[key] as? JsonPrimitive ?: return ""
+            return if (prim.isString) prim.content.trim()
+            else prim.content.trim().takeUnless { it == "null" }.orEmpty()
+        }
+
+        for (raw in responses) {
+            val links = runCatching {
+                json.parseToJsonElement(raw).jsonObject["data"]?.jsonObject?.get("links")?.jsonArray
+            }.getOrNull() ?: continue
+
+            for (el in links) {
+                val obj = el as? JsonObject ?: continue
+                val url = normalizeCandidateUrl(obj.optStr("url"))
+                if (!url.startsWith("http") || !seenUrls.add(url)) continue
+
+                val kind = obj.optStr("kind").lowercase(Locale.US)
+                val srv = obj.optStr("srv")
+                val detail = obj.optStr("detail")
+                val labelHint = obj.optStr("label")
+                val quality = obj.optStr("quality").ifBlank { "HD" }
+                val lang = normalizeLangLabel(obj.optStr("language").ifBlank { detail }, target.lang)
+
+                val isDirect = kind == "direct" || isUsefulVideoUrl(url)
+                if (isDirect) {
+                    val host = url.toHttpUrlOrNull()?.host.orEmpty()
+                    val pretty = prettyHosterName(
+                        srv.ifBlank { labelHint },
+                        detail.ifBlank { host },
+                        url
+                    )
+                    val langTag = if (lang.isNotBlank()) " ($lang)" else ""
+                    // Use no Referer: CDNs such as finepulfe.xyz return 403 when apis.wavewatch.bond is sent as Referer
+                    directStreams.add(
+                        ExtractedStream(
+                            url = url,
+                            isHls = isHlsUrl(url) || url.contains(".m3u8", ignoreCase = true),
+                            headers = mapOf("User-Agent" to ua),
+                            label = "WaveWatch · $pretty$langTag",
+                            hoster = pretty,
+                            quality = quality,
+                            language = lang
+                        )
+                    )
+                } else {
+                    val playerHint = srv.ifBlank { detail }.ifBlank { url.toHttpUrlOrNull()?.host.orEmpty() }
+                    val displayHint = detail.ifBlank { srv }.ifBlank { labelHint }
+                    embedCandidates.add(
+                        HosterCandidate(
+                            url = url,
+                            player = playerHint,
+                            quality = quality,
+                            language = lang,
+                            label = displayHint
+                        )
+                    )
+                }
+            }
+        }
+
+        val sortedDirects = directStreams
+            .sortedBy { if (langMatchesPref(it.language, target.lang)) 0 else 1 }
+
+        val extractedEmbeds = extractCandidatesParallel(
+            candidates = embedCandidates,
+            prefix = "WaveWatch",
+            preferredLang = target.lang,
+            ua = ua,
+            maxCandidates = (maxCandidates - sortedDirects.size).coerceAtLeast(24)
+        )
+
+        (sortedDirects + extractedEmbeds).distinctBy { it.url }.take(maxCandidates)
     }
 
     private fun randomAlphaNum(len: Int): String {

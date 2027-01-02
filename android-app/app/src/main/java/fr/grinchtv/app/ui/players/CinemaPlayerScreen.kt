@@ -203,7 +203,8 @@ fun CinemaPlayerScreen(
             PlayerSource.MOVIX,
             PlayerSource.WIFLIX,
             PlayerSource.FRENCHSTREAM,
-            PlayerSource.FREMBED
+            PlayerSource.FREMBED,
+            PlayerSource.WAVEWATCH
         )
     }
 

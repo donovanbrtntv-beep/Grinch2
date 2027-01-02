@@ -300,7 +300,8 @@ class TmdbRepository {
             PlayerSource.MOVIX,
             PlayerSource.WIFLIX,
             PlayerSource.FRENCHSTREAM,
-            PlayerSource.FREMBED -> true
+            PlayerSource.FREMBED,
+            PlayerSource.WAVEWATCH -> true
         }
     }
 

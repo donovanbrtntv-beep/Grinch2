@@ -1148,6 +1148,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (target.type == "movie") "https://frembed.blog/embed/movie/${target.id}"
                 else "https://frembed.blog/embed/serie/${target.id}?sa=$s&epi=$e"
             }
+            PlayerSource.WAVEWATCH -> {
+                val s = target.season.coerceAtLeast(1)
+                val e = target.episode.coerceAtLeast(1)
+                if (target.type == "movie") "https://apis.wavewatch.bond/playix7.php?type=movie&id=${target.id}"
+                else "https://apis.wavewatch.bond/playix7.php?type=tv&id=${target.id}&s=$s&e=$e"
+            }
         }
     }
 
