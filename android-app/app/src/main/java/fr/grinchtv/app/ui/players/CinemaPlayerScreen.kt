@@ -66,9 +66,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -181,6 +183,7 @@ private fun langDisplayName(code: String?): String {
  * - Uses Android platform HttpURLConnection stack (Conscrypt TLS) for Cloudflare CDNs like BlinkFlux
  *   and DoH-enabled OkHttpClient for ISP-blocked HLS hosters, with automatic transport fallback.
  */
+@kotlin.OptIn(ExperimentalComposeUiApi::class)
 @OptIn(UnstableApi::class)
 @Composable
 fun CinemaPlayerScreen(
@@ -197,14 +200,14 @@ fun CinemaPlayerScreen(
 
     val orderedSources = remember {
         listOf(
-            PlayerSource.MOVIEZ,
             PlayerSource.NYXORA,
             PlayerSource.BLINKFLUX,
+            PlayerSource.MOVIEZ,
             PlayerSource.MOVIX,
+            PlayerSource.WAVEWATCH,
             PlayerSource.WIFLIX,
             PlayerSource.FRENCHSTREAM,
-            PlayerSource.FREMBED,
-            PlayerSource.WAVEWATCH
+            PlayerSource.FREMBED
         )
     }
 
@@ -225,7 +228,7 @@ fun CinemaPlayerScreen(
         mutableStateOf(initialResumeMs > 5_000L)
     }
 
-    var activeSource by remember(target.id, target.type, target.season, target.episode) { mutableStateOf(PlayerSource.MOVIEZ) }
+    var activeSource by remember(target.id, target.type, target.season, target.episode) { mutableStateOf(PlayerSource.NYXORA) }
     var userPickedSource by remember(target.id, target.type, target.season, target.episode) { mutableStateOf(false) }
 
     var directExtractionDone by remember(target.id, target.type, target.season, target.episode) { mutableStateOf(false) }
@@ -236,7 +239,7 @@ fun CinemaPlayerScreen(
     val sourceStreamsMap = remember(target.id, target.type, target.season, target.episode) { mutableStateMapOf<PlayerSource, List<ExtractedStream>>() }
     val sourceLoadingMap = remember(target.id, target.type, target.season, target.episode) { mutableStateMapOf<PlayerSource, Boolean>() }
     var fluxMenuOpen by remember { mutableStateOf(false) }
-    var browsingSource by remember(target.id, target.type, target.season, target.episode) { mutableStateOf(PlayerSource.MOVIEZ) }
+    var browsingSource by remember(target.id, target.type, target.season, target.episode) { mutableStateOf(PlayerSource.NYXORA) }
 
     // Season/Episode picker & Next Episode state (for series & animes)
     var episodesMenuOpen by remember { mutableStateOf(false) }
@@ -498,17 +501,14 @@ fun CinemaPlayerScreen(
         interactionTick++
     }
 
-    LaunchedEffect(fluxMenuOpen) {
-        if (fluxMenuOpen) {
-            delay(80L)
-            runCatching { fluxProviderFocus.requestFocus() }
-        }
-    }
-
-    LaunchedEffect(episodesMenuOpen) {
-        if (episodesMenuOpen) {
-            delay(90L)
-            runCatching { episodeSeasonFocus.requestFocus() }
+    LaunchedEffect(fluxMenuOpen, episodesMenuOpen, qualityDrawerOpen, tracksDrawerOpen, nextPromptOpen) {
+        delay(90L)
+        when {
+            nextPromptOpen -> runCatching { nextPlayBtnFocus.requestFocus() }
+            episodesMenuOpen -> runCatching { episodeSeasonFocus.requestFocus() }
+            fluxMenuOpen -> runCatching { fluxProviderFocus.requestFocus() }
+            qualityDrawerOpen -> runCatching { qualityActiveFocus.requestFocus() }
+            tracksDrawerOpen -> runCatching { tracksActiveFocus.requestFocus() }
         }
     }
 
@@ -914,16 +914,13 @@ fun CinemaPlayerScreen(
         }
     }
 
-    LaunchedEffect(overlayVisible, qualityDrawerOpen, tracksDrawerOpen, fluxMenuOpen, episodesMenuOpen, nextPromptOpen) {
-        viewModel.isCinemaOverlayVisible = overlayVisible || qualityDrawerOpen || tracksDrawerOpen || fluxMenuOpen || episodesMenuOpen || nextPromptOpen
-        delay(90L)
-        when {
-            nextPromptOpen -> runCatching { nextPlayBtnFocus.requestFocus() }
-            episodesMenuOpen -> runCatching { episodeSeasonFocus.requestFocus() }
-            fluxMenuOpen -> runCatching { fluxProviderFocus.requestFocus() }
-            qualityDrawerOpen -> runCatching { qualityActiveFocus.requestFocus() }
-            tracksDrawerOpen -> runCatching { tracksActiveFocus.requestFocus() }
-            overlayVisible -> runCatching { playBtnFocus.requestFocus() }
+    val anyModalOpen = qualityDrawerOpen || tracksDrawerOpen || fluxMenuOpen || episodesMenuOpen || nextPromptOpen
+
+    LaunchedEffect(overlayVisible, anyModalOpen) {
+        viewModel.isCinemaOverlayVisible = overlayVisible || anyModalOpen
+        if (overlayVisible && !anyModalOpen) {
+            delay(90L)
+            runCatching { playBtnFocus.requestFocus() }
         }
     }
 
@@ -1071,9 +1068,9 @@ fun CinemaPlayerScreen(
             }
         }
 
-        // 2) 100% Native TV-friendly HUD Overlay
+        // 2) 100% Native TV-friendly HUD Overlay (hidden & non-focusable whenever a modal/flux picker is open)
         AnimatedVisibility(
-            visible = overlayVisible,
+            visible = overlayVisible && !anyModalOpen,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize()
@@ -1081,6 +1078,7 @@ fun CinemaPlayerScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .focusProperties { canFocus = !anyModalOpen }
                     .focusGroup()
                     .background(
                         Brush.verticalGradient(
@@ -1395,6 +1393,7 @@ fun CinemaPlayerScreen(
                         .width(290.dp)
                         .background(GrinchColors.Surface)
                         .border(1.dp, GrinchColors.BorderLight)
+                        .focusProperties { exit = { FocusRequester.Cancel } }
                         .focusGroup()
                         .pointerInput(Unit) { detectTapGestures { } }
                         .padding(16.dp),
@@ -1493,6 +1492,7 @@ fun CinemaPlayerScreen(
                         .width(310.dp)
                         .background(GrinchColors.Surface)
                         .border(1.dp, GrinchColors.BorderLight)
+                        .focusProperties { exit = { FocusRequester.Cancel } }
                         .focusGroup()
                         .pointerInput(Unit) { detectTapGestures { } }
                         .padding(16.dp),
@@ -1635,6 +1635,7 @@ fun CinemaPlayerScreen(
                         .clip(RoundedCornerShape(16.dp))
                         .background(GrinchColors.Surface)
                         .border(1.dp, GrinchColors.BorderLight, RoundedCornerShape(16.dp))
+                        .focusProperties { exit = { FocusRequester.Cancel } }
                         .focusGroup()
                         .pointerInput(Unit) { detectTapGestures { } }
                         .padding(18.dp),
@@ -2024,6 +2025,7 @@ fun CinemaPlayerScreen(
                         .clip(RoundedCornerShape(16.dp))
                         .background(GrinchColors.Surface)
                         .border(1.dp, GrinchColors.BorderLight, RoundedCornerShape(16.dp))
+                        .focusProperties { exit = { FocusRequester.Cancel } }
                         .focusGroup()
                         .pointerInput(Unit) { detectTapGestures { } }
                         .padding(18.dp),
@@ -2412,6 +2414,7 @@ fun CinemaPlayerScreen(
                         .clip(RoundedCornerShape(16.dp))
                         .background(GrinchColors.Surface)
                         .border(1.dp, GrinchColors.AccentBright.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
+                        .focusProperties { exit = { FocusRequester.Cancel } }
                         .focusGroup()
                         .padding(22.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,

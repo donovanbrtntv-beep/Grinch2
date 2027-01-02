@@ -13,14 +13,14 @@ enum class AppTab(val label: String) {
 }
 
 enum class PlayerSource(val label: String) {
-    MOVIEZ("Moviez"),
     NYXORA("Nyxora"),
     BLINKFLUX("BlinkFlux MP4"),
+    MOVIEZ("Moviez"),
     MOVIX("Movix"),
+    WAVEWATCH("WaveWatch"),
     WIFLIX("Wiflix (Flemmix)"),
     FRENCHSTREAM("FrenchStream (fs2)"),
-    FREMBED("Frembed"),
-    WAVEWATCH("WaveWatch")
+    FREMBED("Frembed")
 }
 
 @Serializable
