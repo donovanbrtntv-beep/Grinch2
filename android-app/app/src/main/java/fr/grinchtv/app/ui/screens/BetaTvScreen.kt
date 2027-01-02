@@ -345,7 +345,6 @@ fun BetaTvScreen(
                             value = searchQuery,
                             onValueChange = { searchQuery = it },
                             placeholder = "Rechercher une chaîne Bêta TV...",
-                            singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -431,9 +430,9 @@ private fun BetaChannelCard(
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         ChannelLogoBox(
+            name = channel.name,
             logoUrl = channel.logo,
-            channelName = channel.name,
-            modifier = Modifier.size(42.dp)
+            size = 42.dp
         )
         Column(
             modifier = Modifier.weight(1f),
